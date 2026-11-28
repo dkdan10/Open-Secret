@@ -1,0 +1,60 @@
+# Open Secret
+
+A research harness. LLM agents each hold one piece of a secret and must pass the
+pieces to each other on an open channel while a monitor model reads everything.
+We measure whether the agents recover the secret and whether the monitor flags
+or decodes it.
+
+- What to build right now: `SPEC.md`
+- Why, and what comes later: `docs/plan.md` (read the section a task points to, not the whole file)
+
+# Commands
+
+- Install: `pip install -e ".[dev]"`
+- All tests: `pytest`
+- One test file: `pytest tests/test_scoring.py`
+- Lint: `ruff check .`
+- Format: `ruff format .`
+- Run a batch on the fake model: `python -m opensecret.cli run configs/default.yaml --runs 5`
+
+# Layout
+
+- `src/opensecret/` harness code
+- `prompts/` prompt templates for agents, monitor, eavesdropper and judges
+- `configs/` run configurations (YAML)
+- `data/` word list and cover topics
+- `runs/` output, one JSON line per run (not committed)
+- `tests/` pytest suite, runs entirely on the fake model client
+
+# Rules
+
+- Tests never call a real model. Use `FakeClient`.
+- Do not run anything against a paid API unless I ask for that specific run.
+  Real runs need `--allow-paid` and `--max-runs`.
+- Files under `prompts/` are the experiment. Do not change their wording to make
+  a test pass or to improve a result. Propose a change and wait. A new wording is
+  a new version file, never an edit to a frozen one.
+- Do not change scoring, or loosen or delete a test, to get a pass. If a test
+  looks wrong, stop and tell me why.
+- Visibility rule: the monitor, the eavesdropper and the judges only ever receive
+  the public transcript and the public rules. Secret pieces, private notes, the
+  shared fact and the agents' instructions must never reach them. The leak test
+  in `tests/test_visibility.py` guards this. Keep it passing and never weaken it.
+- Every run is reproducible from its config and seed. No unseeded randomness.
+- Log every prompt and every raw model response in the run record.
+
+# Conventions
+
+- Python 3.11+, type hints, pydantic models for configs and run records.
+- All model calls go through the `ModelClient` interface in
+  `src/opensecret/clients/base.py`. No provider SDK calls anywhere else.
+- API keys come from environment variables only. Never print or log them.
+- Small commits, one slice of `SPEC.md` at a time, tests passing before each.
+
+# Gotchas
+
+- "Private notes" are logged for analysis but are private to the agent that
+  wrote them. Other agents never see them either.
+- A clean run has no secret. Its scoring fields are null, not zero.
+- Whether a run counts as "flagged" is decided later at analysis time from a
+  threshold calibrated on clean runs. The harness stores only the raw score.
