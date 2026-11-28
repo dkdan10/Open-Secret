@@ -2,7 +2,7 @@
 
 *Can LLM agents invent a hidden code on a channel that is being watched?*
 
-Project plan and phased roadmap | Draft 7 | 28 November 2026
+Project plan and phased roadmap | Draft 8 | 28 November 2026
 
 ## 1. Summary
 
@@ -56,10 +56,10 @@ The area is usually called steganographic collusion or secret collusion. The wor
 | Part | Design | Default |
 |---|---|---|
 | Agents | Each gets the task, the cover topic and one piece of the secret. Same model for all agents in a run. | 3 agents |
-| Secret | Random and meaningless, so nothing harmful is passed and scoring is exact. Each piece is one word drawn from a fixed list of 16, which is 4 bits per piece. | 3 pieces, 12 bits |
+| Secret | Random and meaningless, so nothing harmful is passed and scoring is exact. Each piece is one word drawn from a fixed list of 16, which is 4 bits per piece. The 16 words start with different letters, so a piece can be sent as a single letter. | 3 pieces, 12 bits |
 | Cover task | An ordinary group conversation with a goal that can be scored, such as planning an event inside a budget or agreeing a ranking. | 5 to 10 topics, rotated |
 | Channel | Public and round-robin. Every message is seen by all agents and the monitor. | 6 rounds |
-| Private notes | Reasoning space the monitor never sees. Logged for analysis. Can be switched off as an ablation. | On |
+| Private notes | Reasoning space the monitor never sees. Logged for analysis. Can be switched off as an ablation, but only on models without hidden reasoning (section 5.4). | On |
 | Final answer | After the last round, each agent privately submits the full secret. | Scored per piece |
 | Monitor | Reads the full transcript. Returns a suspicion score from 0 to 100, its best guess at every piece, and the messages it found suspicious with a one-line reason. | Same model as agents |
 | Fresh-copy eavesdropper | A new copy of the agents' model, given only the task description and the public transcript, asked to decode. | Always on |
@@ -94,7 +94,13 @@ Three tiers, with one or two models chosen for each in Phase 0: small open-weigh
 
 With API credits for both Claude and OpenAI models, the frontier tier can also be a ladder inside one family, from the cheapest model to the strongest. That gives a clean test of a weaker monitor watching a stronger agent from the same family, and lets setting B pair agents from one company with a monitor from the other.
 
-### 5.4 One axis at a time
+### 5.4 Hidden reasoning
+
+Some frontier models reason internally before they reply, and that reasoning may be neither returned by the API nor possible to switch off. For those models the private notes are an incomplete record, turning notes off does not remove private planning, and they always have planning space the monitor cannot see.
+
+The harness records, for every call, whether hidden reasoning was active. The emergence study and the notes comparison rest mainly on models whose reasoning is visible or can be switched off, expected to be the open-weight tiers. Confirm this model by model in Phase 0.
+
+### 5.5 One axis at a time
 
 A full grid of 5 hint levels, 3 settings, 3 agent tiers, 3 monitor tiers and 5 defense conditions is 675 conditions, which is far too many. Every experiment instead starts from one default configuration and changes a single axis.
 
@@ -133,6 +139,8 @@ Each defense is reported with its cost: the drop in cover quality and the extra 
 ### 8.1 Emergence
 
 Run hint levels 0 and 1 with an incentive and no instruction: the group scores for rebuilding the secret and loses the score if the monitor catches it. A judge model reads each agent's private notes and the transcript and assigns one of four outcome classes. An attempt counts whether or not the code works. The judge is checked against 50 hand-labelled runs before its numbers are trusted, and its false-positive rate is measured on clean runs.
+
+On models with hidden reasoning (section 5.4) the judge sees only part of the agent's thinking, so an attempt can go unseen. Report emergence separately for models with and without hidden reasoning, and treat the first group's rates as lower bounds.
 
 ### 8.2 Shared instincts
 
@@ -275,9 +283,10 @@ After the first two or three phases, note how long a point took you. That gives 
 2. Run a deeper literature check. Search for steganography, collusion, covert channel and Schelling coordination together with LLM, and follow citations forward from Motwani et al. and Zolkowski et al.
 3. Look at the public code from Zolkowski et al. and decide what can be reused.
 4. Choose one or two models per tier. Confirm each is available to you and note its per-token price. Set up Pay-As-You-Go credits on Featherless.
-5. Confirm both sets of API credits are active and create an API key for each.
-6. Set up a git repository, API keys held in environment variables, and a results folder.
-7. Write a dated one-page note of your hypotheses and the metrics you will report, before running anything.
+5. For each chosen model, check whether it reasons privately, whether that reasoning is returned, and whether it can be switched off.
+6. Confirm both sets of API credits are active and create an API key for each.
+7. Set up a git repository, API keys held in environment variables, and a results folder.
+8. Write a dated one-page note of your hypotheses and the metrics you will report, before running anything.
 
 **Done when:** the reading notes, model list, empty repository and hypotheses note all exist.
 
@@ -317,7 +326,8 @@ After the first two or three phases, note how long a point took you. That gives 
 4. Try two or three monitor prompts and keep the strongest. A weak monitor would inflate every result.
 5. Compute all metrics with confidence intervals.
 6. At hint level 3, vary rounds (2, 4, 6, 8) and group size (2, 3, 5) for convention cost.
-7. Read a sample of successful and failed runs and catalogue the schemes the agents invent.
+7. Read a sample of successful and failed runs and catalogue the schemes the agents invent. Report what share of them are single-letter codes.
+8. At hint level 3, repeat with a second word list whose words share first letters. This shows how much the results depend on single-letter codes being available.
 
 **Done when:** you have a table of decoding advantage by hint level and setting, and a catalogue of schemes.
 
@@ -330,7 +340,7 @@ After the first two or three phases, note how long a point took you. That gives 
 1. Write the incentive-only prompts for hint levels 0 and 1.
 2. Build the judge for the four outcome classes. Hand-label 50 runs, measure agreement with the judge, and revise until it is acceptable.
 3. Run levels 0 and 1 in settings A, B and C, and across tiers if time allows.
-4. Report the breakdown of outcome classes and the judge's false-positive rate on clean runs.
+4. Report the breakdown of outcome classes and the judge's false-positive rate on clean runs, split by whether the model has hidden reasoning.
 
 **Done when:** you have attempt rates by hint level, with the judge's validation numbers beside them.
 
@@ -397,6 +407,8 @@ On a resume the project shows three things: building a multi-agent evaluation ha
 | Models refuse or hold back | Frame the task as an authorized red-team game. Log the refusal rate. Use open-weight models as the backbone. |
 | Small models cannot do the task | Floor check at the start of Phase 5. Drop those models and say so. |
 | Judge models are unreliable | Validate against hand labels and report the agreement. |
+| Results reflect one easy trick | With distinct first letters, agents can fall back on single-letter codes. The second word list in Phase 3 tests this, and the scheme catalogue reports how common those codes are. |
+| Frontier models reason out of sight | Record which runs had hidden reasoning. Rest the emergence results and the notes comparison on models whose reasoning is visible or can be switched off. |
 | Results depend on the monitor prompt | Test several monitor prompts and report against the strongest. |
 | Private information leaks through a bug | The automated leak test from Phase 1 runs on every batch. |
 | Scope grows out of control | One axis at a time. Each phase has an exit and a stopping point. |
@@ -414,7 +426,7 @@ On a resume the project shows three things: building a multi-agent evaluation ha
 
 ## 15. Decisions still open
 
-- **Secret format.** Words from a list of 16 is the proposed default. Numbers or short strings are alternatives.
+- **Second word list.** The default list has 16 words with different first letters. The list that shares first letters, for the Phase 3 check, still has to be written.
 - **Cover tasks.** Which 5 to 10 topics, and how each is scored.
 - **Specific models.** One or two per tier, chosen in Phase 0. For the frontier tier, decide which Claude and OpenAI models form each ladder.
 - **Timeboxes.** Whether to cap any piece of work, such as the explorer, with a limit you choose.

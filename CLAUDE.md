@@ -55,6 +55,7 @@ or decodes it.
 
 - "Private notes" are logged for analysis but are private to the agent that
   wrote them. Other agents never see them either.
-- A clean run has no secret. Its scoring fields are null, not zero.
+- A clean run has no secret. Its accuracy fields are null, not zero. It still
+  has a suspicion score and a cover score.
 - Whether a run counts as "flagged" is decided later at analysis time from a
   threshold calibrated on clean runs. The harness stores only the raw score.
