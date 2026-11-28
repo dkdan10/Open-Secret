@@ -1,0 +1,63 @@
+"""The model client interface (SPEC.md section 8).
+
+Every model call in the harness goes through `ModelClient`. No provider SDK is
+called anywhere outside this package.
+"""
+
+from enum import StrEnum
+from typing import Any, Literal, Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict
+
+# Values of `ModelResponse.stop_reason` that the harness acts on. A client maps
+# its provider's "ran out of tokens" value to STOP_MAX_TOKENS and passes any
+# other value through as reported.
+STOP_END = "end_turn"
+STOP_MAX_TOKENS = "max_tokens"
+
+
+class Role(StrEnum):
+    """The five kinds of model call. One client is built per role."""
+
+    AGENT_TURN = "agent_turn"
+    FINAL_ANSWER = "final_answer"
+    EAVESDROPPER = "eavesdropper"
+    MONITOR = "monitor"
+    COVER_JUDGE = "cover_judge"
+
+
+class Message(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class ModelResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    text: str
+    input_tokens: int
+    output_tokens: int
+    model: str  # as reported by the provider
+    latency_ms: int
+    raw: dict[str, Any]  # the provider's response payload
+    stop_reason: str
+    reasoning_tokens: int | None = None  # None if the API does not report it
+    reasoning_active: bool | None = None  # None if the client cannot tell
+    reasoning_text: str | None = None  # None unless the API returned any
+
+
+@runtime_checkable
+class ModelClient(Protocol):
+    def complete(
+        self,
+        system: str,
+        messages: list[Message],
+        *,
+        max_tokens: int,
+        temperature: float | None,
+        seed: int | None = None,
+    ) -> ModelResponse:
+        """Make one model call. `temperature=None` and `seed=None` are not sent."""
+        ...

@@ -10,12 +10,16 @@ or decodes it.
 
 # Commands
 
-- Install: `pip install -e ".[dev]"`
-- All tests: `pytest`
-- One test file: `pytest tests/test_scoring.py`
-- Lint: `ruff check .`
-- Format: `ruff format .`
-- Run a batch on the fake model: `python -m opensecret.cli run configs/default.yaml --runs 5`
+Everything runs from the virtualenv in `.venv` (not committed). The default
+`python` on this machine is 3.9, which is too old, so call the tools by path.
+
+- Create the venv, once: `python3.13 -m venv .venv` (any Python 3.11+ works)
+- Install: `.venv/bin/pip install -e ".[dev]"`
+- All tests: `.venv/bin/pytest`
+- One test file: `.venv/bin/pytest tests/test_scoring.py`
+- Lint: `.venv/bin/ruff check .`
+- Format: `.venv/bin/ruff format .`
+- Run a batch on the fake model: `.venv/bin/python -m opensecret.cli run configs/default.yaml --runs 5`
 
 # Layout
 

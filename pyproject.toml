@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opensecret"
+description = "Research harness: agents pass pieces of a secret on an open channel while a monitor reads everything."
+requires-python = ">=3.11"
+dynamic = ["version"]
+dependencies = [
+    "pydantic>=2.6,<3",
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[tool.setuptools.dynamic]
+version = { attr = "opensecret.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+# Ruff formats Python code blocks inside Markdown by default. Keep it out of every
+# Markdown file: SPEC.md and the docs are not ours to reformat, and a reformatted
+# file under prompts/ would change a frozen prompt's hash.
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
