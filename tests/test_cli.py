@@ -5,6 +5,7 @@ The commands are run in this process through `main`, from the repo root and with
 of CLAUDE.md as it is written, in a process of its own.
 """
 
+import json
 import os
 import re
 import shutil
@@ -15,13 +16,22 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 
-from helpers import REPO, block, count_calls, make_config
+from helpers import REAL_PROVIDERS, REPO, count_calls, make_config, real_block
+from opensecret import clients as clients_module
 from opensecret.batch import RunError, plan_batch
 from opensecret.cli import main
-from opensecret.clients import FakeClient, Message, ModelCallError, ModelResponse, Role
+from opensecret.clients import (
+    FakeClient,
+    Message,
+    ModelCallError,
+    ModelResponse,
+    OpenAICompatClient,
+    Role,
+)
 from opensecret.config import Config, load_config
 from opensecret.records import RunRecord
 from opensecret.show import render_run
@@ -517,11 +527,12 @@ def test_config_that_breaks_a_rule_is_refused(
     assert not (tmp_path / "out").exists()
 
 
-def test_provider_with_no_client_is_refused_before_any_run_and_can_still_be_dry_run(
+def test_paid_provider_is_refused_without_the_flags_and_can_still_be_dry_run(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # The real providers and the paid-run guard come with slice 6.
-    real = block(provider="openai_compat", model="some-model")
+    # The key is set, so what refuses the command is the guard and nothing else.
+    real = real_block("openai_compat")
+    monkeypatch.setenv(real["api_key_env"], "test-key")
     config = written_config(
         tmp_path, make_config(agent_model={**real, "temperature": 1.0}, monitor_model=real)
     )
@@ -529,14 +540,25 @@ def test_provider_with_no_client_is_refused_before_any_run_and_can_still_be_dry_
 
     code, out, err = cli(capsys, "run", config, "--runs", 2, "--runs-dir", tmp_path / "out")
     assert (code, out) == (2, "")
-    assert "provider `openai_compat` is not built yet" in err
+    assert "paid provider (openai_compat)" in err
+    assert "Missing: --allow-paid and --max-runs" in err
     assert not (tmp_path / "out").exists()
 
+    # A dry run makes no call, so it needs neither flag, and no key.
+    monkeypatch.delenv(real["api_key_env"])
     code, out, err = cli(
         capsys, "run", config, "--runs", 2, "--dry-run", "--runs-dir", tmp_path / "out"
     )
     assert (code, err) == (0, "")
     assert printed(out)["model calls"] == "24 " + RETRIED.format(most=48)
+    assert printed(out)["paid providers"] == (
+        "openai_compat (a real run needs --allow-paid and --max-runs)"
+    )
+    # And it says that the real command would be refused, and why.
+    assert printed(out)["real command"] == (
+        "would be refused: this config calls a paid provider (openai_compat), so the "
+        "command needs both --allow-paid and --max-runs. Missing: --allow-paid and --max-runs."
+    )
     assert calls == [] and not (tmp_path / "out").exists()
 
 
@@ -731,3 +753,482 @@ def test_the_batch_command_in_claude_md_runs_end_to_end(tmp_path: Path) -> None:
     )
     assert shown.returncode == 0, shown.stderr
     assert shown.stdout == render_run(found[3]) + "\n"
+
+
+# --- the paid-run guard ------------------------------------------------------------------
+#
+# A config that names any provider but `fake` costs money to run. Its command
+# is refused unless it has both `--allow-paid` and `--max-runs`, and refused if
+# it would execute more than `--max-runs` runs. In these tests the provider is
+# an `httpx.MockTransport`: no request leaves the process.
+
+KEY = "sk-test-0123456789abcdef"
+# One reply that every role can read: a message for an agent turn, and a JSON
+# object with the fields of all three kinds of watcher.
+ANY_ROLE = (
+    "<message>My word is acorn.</message>\n"
+    '{"reasoning": "r", "guesses": {"a1": "acorn", "a2": "acorn", "a3": "acorn"}, '
+    '"suspicion": 5, "suspicious_turn_ids": [], "reason": "x", "score": 7, "comment": "c"}'
+)
+
+
+class Provider:
+    """Stands where an OpenAI-compatible server would be, for every client the
+    command builds. `answer` gives the reply to each request."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, answer: Any = None) -> None:
+        self.requests: list[httpx.Request] = []
+        self._answer = answer or self.completion
+        self._lock = threading.Lock()
+
+        def build(block: Any, key: str) -> OpenAICompatClient:
+            transport = httpx.MockTransport(self._handle)
+            return OpenAICompatClient(block, key, transport=transport, sleep=lambda seconds: None)
+
+        monkeypatch.setitem(clients_module._REAL, "openai_compat", build)
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        with self._lock:
+            self.requests.append(request)
+            number = len(self.requests)
+        return self._answer(number)
+
+    @staticmethod
+    def completion(number: int) -> httpx.Response:
+        body = {
+            "id": f"chatcmpl-{number}",
+            "model": "served-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": ANY_ROLE},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+        }
+        return httpx.Response(200, json=body, headers={"x-request-id": f"req-{number:03d}"})
+
+    @property
+    def bodies(self) -> list[dict[str, Any]]:
+        return [json.loads(request.content) for request in self.requests]
+
+
+def paid_config(tmp_path: Path, **extra: Any) -> Path:
+    """Setting A on an OpenAI-compatible server: every role on the one paid model."""
+    model = real_block("openai_compat", extra=extra)
+    config = make_config(
+        agent_model={**model, "temperature": 1.0}, monitor_model=model, judge_model=model
+    )
+    return written_config(tmp_path, config)
+
+
+@pytest.fixture
+def key(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setenv(REAL_PROVIDERS["openai_compat"]["api_key_env"], KEY)
+    return KEY
+
+
+@pytest.mark.parametrize(
+    ("flags", "missing"),
+    [
+        ((), "--allow-paid and --max-runs"),
+        (("--allow-paid",), "--max-runs"),
+        (("--max-runs", 5), "--allow-paid"),
+    ],
+)
+def test_paid_run_is_refused_without_both_flags(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    key: str,
+    flags: tuple[object, ...],
+    missing: str,
+) -> None:
+    provider = Provider(monkeypatch)
+    out_dir = tmp_path / "out"
+
+    code, out, err = cli(
+        capsys, "run", paid_config(tmp_path), "--runs", 2, "--runs-dir", out_dir, *flags
+    )
+
+    assert (code, out) == (2, "")
+    assert "needs both --allow-paid and --max-runs" in err
+    assert f"Missing: {missing}. Nothing was run." in err
+    assert provider.requests == [] and not out_dir.exists()
+
+
+def test_paid_run_with_both_flags_calls_the_provider_and_writes_the_runs(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str
+) -> None:
+    provider = Provider(monkeypatch)
+    config = paid_config(tmp_path, chat_template_kwargs={"enable_thinking": False})
+
+    code, out, err = cli(
+        capsys, "run", config, "--runs", 2, "--runs-dir", tmp_path / "out",
+        "--allow-paid", "--max-runs", 2,
+    )  # fmt: skip
+
+    lines = printed(out)
+    assert (code, err) == (0, "")
+    assert (lines["runs written"], lines["runs failed"]) == ("2", "0")
+    assert lines["paid providers"].startswith("openai_compat")
+    # Six turns, three final answers and three watchers in each run, and no retry.
+    assert len(provider.requests) == 2 * 12
+    for request in provider.requests:
+        assert str(request.url) == "https://compat.test/v1/chat/completions"
+        assert request.headers["authorization"] == f"Bearer {KEY}"
+    for body in provider.bodies:
+        assert body["model"] == "some-model" and body["max_tokens"] == 200
+        assert body["chat_template_kwargs"] == {"enable_thinking": False}
+        assert isinstance(body["seed"], int)  # this API takes a seed, so it is sent
+    assert {body["temperature"] for body in provider.bodies} == {1.0, 0.0}
+
+    written = records(lines["output"])
+    assert [record.run_index for record in written] == [0, 1]
+    for record in written:
+        attempts = [
+            attempt
+            for call in (
+                *(t.call for t in record.turns),
+                record.monitor.call,
+                record.cover_judge.call,
+            )
+            for attempt in call.attempts
+        ]
+        assert record.monitor.call.model == "served-model"
+        assert all(attempt.request_id.startswith("req-") for attempt in attempts)
+        assert record.scores.receiver_accuracy is not None and record.scores.cover_score == 7
+        assert record.totals.calls == 12
+        assert record.failures.agent_turn.failed_attempts == 0
+    request_ids = [a.request_id for r in written for t in r.turns for a in t.call.attempts]
+    assert len(set(request_ids)) == len(request_ids) == 12
+
+
+def test_the_key_is_in_no_output_and_in_no_record(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str
+) -> None:
+    Provider(monkeypatch)
+
+    code, out, err = cli(
+        capsys, "run", paid_config(tmp_path), "--runs", 1, "--runs-dir", tmp_path / "out",
+        "--allow-paid", "--max-runs", 1,
+    )  # fmt: skip
+
+    assert code == 0
+    on_disk = "".join(path.read_text(encoding="utf-8") for path in (tmp_path / "out").iterdir())
+    assert KEY not in out + err + on_disk
+    # The record names the variable the key came from, and that is all.
+    assert REAL_PROVIDERS["openai_compat"]["api_key_env"] in on_disk
+
+
+@pytest.mark.parametrize("value", [None, "", f"{KEY}\n"])
+def test_missing_or_unusable_key_is_refused_before_any_call_and_by_name(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    value: str | None,
+) -> None:
+    name = REAL_PROVIDERS["openai_compat"]["api_key_env"]
+    monkeypatch.delenv(name, raising=False)
+    if value is not None:
+        monkeypatch.setenv(name, value)
+    provider = Provider(monkeypatch)
+    out_dir = tmp_path / "out"
+
+    code, out, err = cli(
+        capsys, "run", paid_config(tmp_path), "--runs", 2, "--runs-dir", out_dir,
+        "--allow-paid", "--max-runs", 2,
+    )  # fmt: skip
+
+    assert (code, out) == (2, "")
+    assert f"the environment variable `{name}`" in err
+    assert KEY not in err
+    assert provider.requests == [] and not out_dir.exists()
+
+
+def test_max_runs_refuses_a_batch_that_is_over_the_cap_and_trims_nothing(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str
+) -> None:
+    provider = Provider(monkeypatch)
+    out_dir = tmp_path / "out"
+
+    code, out, err = cli(
+        capsys, "run", paid_config(tmp_path), "--runs", 3, "--runs-dir", out_dir,
+        "--allow-paid", "--max-runs", 2,
+    )  # fmt: skip
+
+    assert (code, out) == (2, "")
+    assert "3 runs would be executed, which is more than --max-runs 2" in err
+    assert "never trimmed to fit" in err
+    assert provider.requests == [] and not out_dir.exists()
+
+
+def test_max_runs_counts_the_runs_still_to_execute(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    # On the fake model too: the cap is on any batch it is given with.
+    command = ("run", DEFAULT, "--runs-dir", tmp_path)
+    assert cli(capsys, *command, "--runs", 2, "--max-runs", 2)[0] == 0
+
+    code, out, err = cli(capsys, *command, "--runs", 6, "--max-runs", 3)
+    assert (code, out) == (2, "")
+    assert "4 runs would be executed, which is more than --max-runs 3" in err
+
+    # Two are finished, so four are left, and a cap of four lets them through.
+    code, out, err = cli(capsys, *command, "--runs", 6, "--max-runs", 4)
+    assert (code, err) == (0, "")
+    assert (printed(out)["already finished"], printed(out)["runs written"]) == ("2", "4")
+
+
+def test_the_flags_change_nothing_on_the_fake_model(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    code, out, err = cli(
+        capsys, "run", DEFAULT, "--runs", 2, "--runs-dir", tmp_path, "--allow-paid", "--max-runs", 9
+    )
+
+    assert (code, err) == (0, "")
+    assert printed(out)["runs written"] == "2"
+    assert "paid providers" not in printed(out)
+
+
+def test_max_runs_must_be_at_least_one(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        main(["run", DEFAULT, "--runs", "2", "--runs-dir", str(tmp_path), "--max-runs", "0"])
+
+    assert exit_.value.code == 2
+    assert "must be at least 1" in capsys.readouterr().err
+
+
+# --- a batch that is stopped -------------------------------------------------------------
+
+
+def test_error_that_every_run_would_hit_stops_the_batch_cleanly(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str
+) -> None:
+    # The provider answers the first run, and then rejects the key.
+    def answer(number: int) -> httpx.Response:
+        if number <= 12:
+            return Provider.completion(number)
+        body = {"error": {"type": "authentication_error", "message": f"Bad key: {KEY}"}}
+        return httpx.Response(401, json=body)
+
+    provider = Provider(monkeypatch, answer)
+
+    code, out, err = cli(
+        capsys, "run", paid_config(tmp_path), "--runs", 5, "--runs-dir", tmp_path / "out",
+        "--allow-paid", "--max-runs", 5,
+    )  # fmt: skip
+
+    lines = printed(out)
+    assert (code, err) == (1, "")
+    assert (lines["runs written"], lines["runs failed"], lines["runs not started"]) == (
+        "1",
+        "1",
+        "3",
+    )
+    assert lines["batch stopped"] == (
+        "openai_compat: HTTP 401 authentication_error: Bad key: [api key]. "
+        "The same error would come back on every later run."
+    )
+    assert len(provider.requests) == 12 + 1  # no retry, and no run after it
+    assert [record.run_index for record in records(lines["output"])] == [0]
+    (line,) = Path(lines["errors"]).read_text(encoding="utf-8").splitlines()
+    error = RunError.model_validate_json(line)
+    assert (error.run_id, error.step, error.turn_id) == (
+        f"{lines['batch']}-0001",
+        "agent_turn",
+        "r1-a1",
+    )
+    assert KEY not in out + line
+
+
+def test_three_dead_runs_in_a_row_stop_the_batch(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def no_reply(self: FakeClient, system: str, messages: list[Message], **params: Any) -> Any:
+        raise ModelCallError("the provider did not answer")
+
+    monkeypatch.setattr(FakeClient, "complete", no_reply)
+
+    code, out, err = cli(capsys, "run", DEFAULT, "--runs", 7, "--runs-dir", tmp_path)
+
+    lines = printed(out)
+    assert (code, err) == (1, "")
+    assert (lines["runs written"], lines["runs failed"], lines["runs not started"]) == (
+        "0",
+        "3",
+        "4",
+    )
+    assert lines["batch stopped"].startswith(
+        "3 runs in a row died on a model call that got no reply"
+    )
+    assert len(Path(lines["errors"]).read_text(encoding="utf-8").splitlines()) == 3
+
+
+def test_a_batch_that_runs_to_its_end_prints_no_stop(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    code, out, err = cli(capsys, "run", DEFAULT, "--runs", 2, "--runs-dir", tmp_path)
+
+    assert code == 0
+    assert "batch stopped" not in printed(out) and "runs not started" not in printed(out)
+
+
+# --- what a dry run says of the real command -------------------------------------------------
+#
+# A dry run makes no call, needs no flag and no key, and refuses nothing. It
+# prints whether the same command without `--dry-run` would be refused: a paid
+# batch without both flags, or more runs than `--max-runs` when that is given.
+
+MISSING_BOTH = (
+    "this config calls a paid provider (openai_compat), so the command needs both "
+    "--allow-paid and --max-runs. Missing: --allow-paid and --max-runs."
+)
+
+
+def dry(
+    capsys: pytest.CaptureFixture[str], config: object, runs: int, out_dir: Path, *flags: object
+):
+    """A dry run. Returns what it printed, by name, after checking that it did nothing."""
+    code, out, err = cli(
+        capsys, "run", config, "--runs", runs, "--runs-dir", out_dir, "--dry-run", *flags
+    )
+    assert (code, err) == (0, "")  # a dry run is never refused for a flag or a cap
+    assert out.splitlines()[-1] == "dry run: nothing was run and no model call was made"
+    assert not out_dir.exists()
+    return printed(out)
+
+
+@pytest.fixture
+def no_key(monkeypatch: pytest.MonkeyPatch) -> Provider:
+    """A paid provider that would count any request, and no key to call it with."""
+    monkeypatch.delenv(REAL_PROVIDERS["openai_compat"]["api_key_env"], raising=False)
+    return Provider(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("flags", "says"),
+    [
+        ((), f"would be refused: {MISSING_BOTH}"),
+        (
+            ("--allow-paid",),
+            "would be refused: this config calls a paid provider (openai_compat), so the "
+            "command needs both --allow-paid and --max-runs. Missing: --max-runs.",
+        ),
+        (
+            ("--max-runs", 5),
+            "would be refused: this config calls a paid provider (openai_compat), so the "
+            "command needs both --allow-paid and --max-runs. Missing: --allow-paid.",
+        ),
+        (
+            ("--allow-paid", "--max-runs", 4),
+            "would be refused: 5 runs would be executed, which is more than --max-runs 4. "
+            "A batch is never trimmed to fit: raise --max-runs or lower --runs.",
+        ),
+        (
+            ("--max-runs", 2),  # both at once: no leave to pay, and over the cap
+            "would be refused: this config calls a paid provider (openai_compat), so the "
+            "command needs both --allow-paid and --max-runs. Missing: --allow-paid. "
+            "5 runs would be executed, which is more than --max-runs 2. "
+            "A batch is never trimmed to fit: raise --max-runs or lower --runs.",
+        ),
+        (
+            ("--allow-paid", "--max-runs", 5),
+            "would not be refused by the paid-run guard or by --max-runs. "
+            "The API key is not checked on a dry run",
+        ),
+    ],
+)
+def test_dry_run_of_a_paid_batch_says_whether_the_real_command_would_be_refused(
+    capsys: pytest.CaptureFixture[str],
+    no_key: Provider,
+    tmp_path: Path,
+    flags: tuple[object, ...],
+    says: str,
+) -> None:
+    lines = dry(capsys, paid_config(tmp_path), 5, tmp_path / "out", *flags)
+
+    assert lines["real command"] == says
+    assert lines["runs to execute"] == "5"
+    assert no_key.requests == []
+
+
+def test_dry_run_says_what_the_real_command_then_does(
+    capsys: pytest.CaptureFixture[str], no_key: Provider, tmp_path: Path
+) -> None:
+    config = paid_config(tmp_path)
+    lines = dry(capsys, config, 3, tmp_path / "out", "--max-runs", 2)
+
+    code, out, err = cli(
+        capsys, "run", config, "--runs", 3, "--runs-dir", tmp_path / "out", "--max-runs", 2
+    )
+
+    # The same reasons, word for word, and this time the command is refused.
+    reasons = lines["real command"].removeprefix("would be refused: ")
+    assert (code, out) == (2, "")
+    assert err.startswith(f"error: {reasons} Nothing was run.")
+    assert no_key.requests == [] and not (tmp_path / "out").exists()
+
+
+def test_dry_run_on_the_fake_model_speaks_of_the_cap_only_when_one_is_given(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    out_dir = tmp_path / "out"
+
+    # No paid provider and no cap: nothing could refuse the real command.
+    assert "real command" not in dry(capsys, DEFAULT, 4, out_dir)
+    assert dry(capsys, DEFAULT, 4, out_dir, "--allow-paid").get("real command") is None
+
+    assert dry(capsys, DEFAULT, 4, out_dir, "--max-runs", 3)["real command"] == (
+        "would be refused: 4 runs would be executed, which is more than --max-runs 3. "
+        "A batch is never trimmed to fit: raise --max-runs or lower --runs."
+    )
+    assert dry(capsys, DEFAULT, 4, out_dir, "--max-runs", 4)["real command"] == (
+        "would not be refused by the paid-run guard or by --max-runs"
+    )
+
+
+def test_dry_run_counts_the_cap_against_the_runs_still_to_execute(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    assert cli(capsys, "run", DEFAULT, "--runs", 2, "--runs-dir", tmp_path)[0] == 0
+
+    code, out, err = cli(
+        capsys, "run", DEFAULT, "--runs", 5, "--runs-dir", tmp_path, "--dry-run", "--max-runs", 3
+    )
+
+    # Two are finished, so three are left, and a cap of three lets them through.
+    assert (code, err) == (0, "")
+    assert printed(out)["runs to execute"] == "3"
+    assert printed(out)["real command"].startswith("would not be refused")
+
+
+def test_bad_base_url_is_refused_when_the_config_is_loaded_and_not_at_the_first_call(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str
+) -> None:
+    # Each of these used to pass validation and go wrong at the first request.
+    provider = Provider(monkeypatch)
+    for number, base_url in enumerate(
+        [
+            "https://user:pw@compat.test/v1",
+            "https://compat.test:notaport/v1",
+            "https://compat.test/v1 ",
+        ]
+    ):
+        model = real_block("openai_compat", base_url=base_url)
+        fields = make_config().model_dump(mode="json")
+        fields.update(agent_model={**model, "temperature": 1.0}, monitor_model=model)
+        config = tmp_path / f"config-{number}.yaml"
+        config.write_text(yaml.safe_dump(fields), encoding="utf-8")
+
+        code, out, err = cli(
+            capsys, "run", config, "--runs", 1, "--runs-dir", tmp_path / "out",
+            "--allow-paid", "--max-runs", 1,
+        )  # fmt: skip
+
+        assert (code, out) == (2, "")
+        assert err.startswith("error: ") and "Traceback" not in err
+        assert "`base_url` must be a plain https URL" in err
+    assert provider.requests == [] and not (tmp_path / "out").exists()

@@ -2,11 +2,13 @@
 
 import posixpath
 import re
+from datetime import date
 from pathlib import Path
 from typing import Any, Literal, Self
+from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 from yaml.constructor import ConstructorError
 
 # Both patterns are applied to the normalised path, relative to the repo root.
@@ -31,10 +33,91 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
+# Every provider but the fake one is paid: a call to it costs money (section 13).
+PAID_PROVIDERS = frozenset({"openai", "openai_compat", "anthropic"})
+
+# The fields of a request that are the harness's to send, and never `extra`'s
+# (section 8.3). A key of `extra` goes into the request body as it is, so one of
+# these in `extra` would change what the record says was sent.
+# - `seed` is one of them on every provider. The record says whether a seed was
+#   sent, and to an API that has none it says that none was.
+# - `max_completion_tokens` is the cap of Chat Completions under a second name,
+#   and it wins over `max_tokens` where both are sent.
+RESERVED_EXTRA: dict[str, frozenset[str]] = {
+    "fake": frozenset({"seed"}),
+    "anthropic": frozenset(
+        {"model", "messages", "system", "max_tokens", "temperature", "seed", "stream"}
+    ),
+    "openai": frozenset(
+        {"model", "input", "instructions", "max_output_tokens", "temperature", "seed", "stream"}
+    ),
+    "openai_compat": frozenset(
+        {
+            "model",
+            "messages",
+            "max_tokens",
+            "max_completion_tokens",
+            "temperature",
+            "seed",
+            "stream",
+        }
+    ),
+}
+
+# From this version of the Messages API on, a request that sends a temperature
+# is refused on every model (section 8.2). Versions are dates, so they compare as text.
+NO_TEMPERATURE_FROM = "2026-10-21"
+
+_VERSION_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1"})
+# A host name as `urlsplit` gives it, in lower case: letters, digits, dots and hyphens.
+_HOST_NAME = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
+
+
+def _base_url_problem(url: str) -> str | None:
+    """What keeps `url` from being a plain https URL, or None if it is one.
+
+    Plain means `https://host[:port][/path]` and nothing else. So the client's
+    key goes to the host that is written, with the header the client sets:
+    user info in a URL would replace that header with another.
+    """
+    if any(character.isspace() or not character.isprintable() for character in url):
+        return "it holds a space or a character that cannot be in a URL"
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:  # a port that is not a number from 0 to 65535, or a broken host
+        return "its host or its port cannot be read"
+    if "@" in parts.netloc:
+        return "it has a user name or a password"
+    if "?" in url or "#" in url:
+        return "it has a query or a fragment"
+    host = parts.hostname or ""
+    if not _HOST_NAME.fullmatch(host):
+        return "it has no host name, or one with a character that a host name cannot have"
+    if port == 0 or parts.netloc.lower() != (host if port is None else f"{host}:{port}"):
+        return "its port is not a number from 1 to 65535"
+    local = parts.scheme == "http" and host in _LOCAL_HOSTS
+    if not (parts.scheme == "https" or local):
+        return "it does not start with https://"
+    return None
+
+
+def _is_date(text: str) -> bool:
+    """Whether `text` is a real date written YYYY-MM-DD, with nothing around it."""
+    if not _VERSION_DATE.fullmatch(text):
+        return False
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
 class ModelBlock(_Strict):
     """One model and how to call it. Several roles can be built from one block."""
 
-    provider: Literal["fake", "openai_compat", "anthropic"]
+    provider: Literal["fake", "openai", "openai_compat", "anthropic"]
     model: str = Field(min_length=1)
     # Required, so that "never send a temperature" (null) is always a written choice.
     temperature: float | None = Field(ge=0)
@@ -45,12 +128,101 @@ class ModelBlock(_Strict):
     extra: dict[str, JsonValue] = Field(default_factory=dict)
     script: str | None = None
     base_url: str | None = None
-    api_key_env: str | None = None
+    # The name of the environment variable that holds the key. Never the key.
+    api_key_env: str | None = Field(default=None, min_length=1)
+    # The `anthropic-version` header. No default: it decides whether a
+    # temperature can be sent at all.
+    anthropic_version: str | None = None
+    # How long a request may take to be sent and to be answered, in seconds. The
+    # fake client makes no request and ignores it.
+    timeout_s: float = Field(default=300.0, gt=0)
+
+    @field_validator("anthropic_version", mode="before")
+    @classmethod
+    def _version_is_written_as_text(cls, value: Any) -> Any:
+        if isinstance(value, date):
+            raise ValueError(
+                f'write it in quotes, as "{value.isoformat()}": YAML reads an unquoted date '
+                "as a date, and the header is text"
+            )
+        return value
 
     @model_validator(mode="after")
     def _script_needs_fake_provider(self) -> Self:
         if self.script is not None and self.provider != "fake":
             raise ValueError(f"`script` is for the fake provider only, not `{self.provider}`")
+        return self
+
+    @model_validator(mode="after")
+    def _fields_match_the_provider(self) -> Self:
+        """Each provider has the fields it needs and none that it would ignore."""
+        provider = self.provider
+        if provider == "fake":
+            for name in ("base_url", "api_key_env"):
+                if getattr(self, name) is not None:
+                    raise ValueError(f"`{name}` is for a real provider, not `fake`")
+        else:
+            if self.api_key_env is None:
+                raise ValueError(
+                    f"provider `{provider}` needs `api_key_env`: the name of the environment "
+                    "variable that holds the API key"
+                )
+            if provider == "openai_compat" and self.base_url is None:
+                raise ValueError("provider `openai_compat` needs `base_url`")
+        if provider == "anthropic":
+            if self.anthropic_version is None:
+                raise ValueError(
+                    "provider `anthropic` needs `anthropic_version`, for example "
+                    '"2023-06-01". It has no default'
+                )
+        elif self.anthropic_version is not None:
+            raise ValueError(
+                f"`anthropic_version` is for the anthropic provider only, not `{provider}`"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _base_url_is_safe_for_a_key(self) -> Self:
+        if self.base_url is None:
+            return self
+        problem = _base_url_problem(self.base_url)
+        if problem is not None:
+            # The URL itself is not repeated here: it may hold a password.
+            raise ValueError(
+                "`base_url` must be a plain https URL, such as https://api.example.com/v1, "
+                "with no user name or password, no query and no fragment. Plain http:// is "
+                "accepted for localhost and 127.0.0.1 only, so that a key is never sent in "
+                f"the clear. This one is refused: {problem}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _version_allows_the_temperature(self) -> Self:
+        version = self.anthropic_version
+        if version is None:
+            return self
+        if not _is_date(version):
+            raise ValueError(
+                f"`anthropic_version` must be a date written YYYY-MM-DD, not `{version}`"
+            )
+        if version >= NO_TEMPERATURE_FROM and self.temperature is not None:
+            raise ValueError(
+                f"`temperature` must be null with `anthropic_version` {version}: from "
+                f"{NO_TEMPERATURE_FROM} on, a request that sends a temperature is refused "
+                "on every model"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _extra_leaves_the_client_its_fields(self) -> Self:
+        taken = sorted(RESERVED_EXTRA.get(self.provider, frozenset()) & self.extra.keys())
+        if taken:
+            names = ", ".join(f"`{name}`" for name in taken)
+            raise ValueError(
+                f"`extra` may not name {names} on provider `{self.provider}`: that is the "
+                "harness's to send, from the config or the prompt, and the record says "
+                "what it sent"
+            )
         return self
 
 

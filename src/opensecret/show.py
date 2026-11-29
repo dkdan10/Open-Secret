@@ -378,6 +378,12 @@ def _calls(record: RunRecord) -> list[str]:
     ]
     for role, failures in record.failures:
         out.append(f"      {role + ':':<14}{failures.failed_attempts} / {failures.failed_calls}")
+    # A refusal is a failed attempt, so it is in the counts above. This says how
+    # many of them were the provider declining, and is left out when none was.
+    refused = [(role, failures.refusals) for role, failures in record.failures]
+    if any(count for _, count in refused):
+        out.append("  refusals, among the failed attempts:")
+        out.extend(f"      {role + ':':<14}{count}" for role, count in refused)
     differ = record.decode_settings.differ
     if record.is_clean_run:
         note = "null (a clean run: only the monitor decodes)"

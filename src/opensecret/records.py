@@ -79,12 +79,22 @@ class Usage(_Record):
 
 class Attempt(_Record):
     params: AttemptParams
-    raw: str  # the reply text exactly as returned
+    raw: str  # the reply text as returned, with any lone surrogate replaced (section 6)
     reasoning_text: str | None
     reasoning_active: bool | None
     stop_reason: str
     usage: Usage
     error: str | None  # why the attempt failed, or None
+    # The category if the provider declined to answer, else None. A refused
+    # attempt has failed, and its `error` is `refusal: <category>`.
+    refusal: str | None = None
+    # What the model wrote to refuse, kept apart from `raw`: None when there is
+    # none. `raw` is the reply's own content, which a refused attempt never reads.
+    refusal_text: str | None = None
+    # How many lone surrogates were replaced by U+FFFD: in the reply text, in the
+    # reasoning text, in the refusal text and in the strings read from the reply's JSON.
+    surrogates_replaced: int = Field(default=0, ge=0)
+    request_id: str | None = None  # the provider's ID for the request, or None
 
 
 class CallRecord(_Record):
@@ -177,8 +187,10 @@ class Scores(_Record):
 
 
 class RoleFailures(_Record):
-    failed_attempts: int = 0  # replies that could not be parsed or stopped on max_tokens
+    # Replies that could not be parsed, stopped on max_tokens or were refused.
+    failed_attempts: int = 0
     failed_calls: int = 0  # calls where every attempt failed
+    refusals: int = 0  # the failed attempts that were refusals
 
 
 class Failures(_Record):

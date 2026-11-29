@@ -24,6 +24,7 @@ from opensecret import __version__
 from opensecret.clients import build_clients
 from opensecret.clients.base import (
     STOP_MAX_TOKENS,
+    BatchStopError,
     Message,
     ModelCallError,
     ModelClient,
@@ -73,6 +74,7 @@ from opensecret.records import (
 )
 from opensecret.scoring import score_run
 from opensecret.setup import RunSetup, call_seed, make_setup
+from opensecret.surrogates import replace_in
 from opensecret.transcript import agent_name, render_notes, render_transcript, turn_id
 from opensecret.watchers import (
     PublicView,
@@ -84,8 +86,9 @@ from opensecret.watchers import (
 
 MAX_ATTEMPTS = 2  # the first try and one retry (section 6)
 
-# Providers that are sent the call seed. Slice 6 adds the real ones that accept it.
-SEED_PROVIDERS = frozenset({"fake"})
+# Providers that are sent the call seed: the ones whose API accepts one (section
+# 8.3). The Messages API and the Responses API have no seed parameter.
+SEED_PROVIDERS = frozenset({"fake", "openai_compat"})
 
 T = TypeVar("T")
 
@@ -98,6 +101,9 @@ class RunFailed(Exception):
     which call it was if it was an agent turn, and `agent_id` if it was a final
     answer. Both are None for a watcher, which makes one call per run. There is
     no record of such a run: the batch runner writes these to the errors file.
+
+    `stops_batch` is true if the error would come back on every later run: the
+    client raised `BatchStopError`. The batch runner then starts no more runs.
     """
 
     def __init__(
@@ -108,6 +114,7 @@ class RunFailed(Exception):
         *,
         turn_id: str | None = None,
         agent_id: str | None = None,
+        stops_batch: bool = False,
     ) -> None:
         which = f" {turn_id}" if turn_id else f" of {agent_id}" if agent_id else ""
         super().__init__(f"the run died on the {step} call{which}: {error}")
@@ -116,6 +123,7 @@ class RunFailed(Exception):
         self.spent = spent
         self.turn_id = turn_id
         self.agent_id = agent_id
+        self.stops_batch = stops_batch
 
 
 @contextmanager
@@ -129,7 +137,12 @@ def _call_of(*, turn_id: str | None = None, agent_id: str | None = None) -> Iter
         yield
     except RunFailed as failed:
         raise RunFailed(
-            failed.step, failed.error, failed.spent, turn_id=turn_id, agent_id=agent_id
+            failed.step,
+            failed.error,
+            failed.spent,
+            turn_id=turn_id,
+            agent_id=agent_id,
+            stops_batch=failed.stops_batch,
         ) from failed.__cause__
 
 
@@ -138,7 +151,8 @@ class _Metered:
 
     Every reply is added to `spent`, a list that the five clients of a run
     share. A call that gets no reply ends the run with `RunFailed`, which
-    carries the totals of that list.
+    carries the totals of that list. So does a call that hit an error which
+    stops the batch: its `RunFailed` says so.
     """
 
     def __init__(self, client: ModelClient, role: Role, spent: list[Usage]) -> None:
@@ -159,9 +173,12 @@ class _Metered:
             response = self._client.complete(
                 system, messages, max_tokens=max_tokens, temperature=temperature, seed=seed
             )
-        except ModelCallError as problem:
+        except (ModelCallError, BatchStopError) as problem:
             raise RunFailed(
-                step=self._role.value, error=str(problem), spent=_totals(self._spent)
+                step=self._role.value,
+                error=str(problem),
+                spent=_totals(self._spent),
+                stops_batch=isinstance(problem, BatchStopError),
             ) from problem
         self._spent.append(_usage(response))
         return response
@@ -187,9 +204,16 @@ def call_model(
 ) -> tuple[T | None, CallRecord]:
     """Make one call, with one retry if the attempt fails.
 
-    An attempt fails if the reply stopped on `max_tokens`, even when the cut-off
-    text happens to parse, or if `parse` raises `ParseError`. Returns the parsed
-    reply, or None if every attempt failed, with the record of all attempts.
+    An attempt fails if the provider refused, if the reply stopped on
+    `max_tokens`, even when the cut-off text happens to parse, or if `parse`
+    raises `ParseError`. Nothing is read from a refused reply. Returns the
+    parsed reply, or None if every attempt failed, with the record of all
+    attempts.
+
+    A lone surrogate is replaced by U+FFFD where it comes in, and counted
+    (section 6): in the reply as the client returned it, and in what `parse`
+    read from the reply's JSON. So no reply can make a record that does not
+    read back.
     """
     attempts: list[Attempt] = []
     parsed: T | None = None
@@ -202,14 +226,34 @@ def call_model(
             temperature=temperature,
             seed=seed,
         )
+        # Every text the client returned, cleaned in one go and counted together.
+        cleaned, replaced = replace_in(
+            (
+                response.text,
+                response.reasoning_text,
+                response.stop_reason,
+                response.model,
+                response.refusal,
+                response.refusal_text,
+                response.request_id,
+            )
+        )
+        text, reasoning_text, stop_reason, model, refusal, refusal_text, request_id = cleaned
         error: str | None = None
-        if response.stop_reason == STOP_MAX_TOKENS:
+        if refusal is not None:
+            error = f"refusal: {refusal}"
+        elif stop_reason == STOP_MAX_TOKENS:
             error = "the reply stopped on max_tokens"
         else:
             try:
-                parsed = parse(response.text)
+                parsed, in_json = replace_in(parse(text))
+                replaced += in_json
             except ParseError as problem:
                 error = str(problem)
+                if isinstance(problem, SuspicionOnly):
+                    # What a monitor reply still says of its suspicion is read from
+                    # its JSON too, and `_kept_suspicion` cleans it the same way.
+                    replaced += replace_in(problem.kept)[1]
         attempts.append(
             Attempt(
                 params=AttemptParams(
@@ -218,17 +262,21 @@ def call_model(
                     seed=seed,
                     extra=block.extra,
                 ),
-                raw=response.text,
-                reasoning_text=response.reasoning_text,
+                raw=text,
+                reasoning_text=reasoning_text,
                 reasoning_active=response.reasoning_active,
-                stop_reason=response.stop_reason,
+                stop_reason=stop_reason,
                 usage=_usage(response),
                 error=error,
+                refusal=refusal,
+                refusal_text=refusal_text,
+                surrogates_replaced=replaced,
+                request_id=request_id,
             )
         )
         if error is None:
             break
-    record = CallRecord(model=response.model, prompt=prompt, attempts=attempts, error=error)
+    record = CallRecord(model=model, prompt=prompt, attempts=attempts, error=error)
     return parsed, record
 
 
@@ -415,15 +463,17 @@ def _kept_suspicion(
 
     It is taken from the last attempt whose reply had a suspicion that could be
     read and no guesses that could. Nothing is taken from a reply that was cut
-    off, or from one that failed for any other reason.
+    off or refused, or from one that failed for any other reason.
     """
     for attempt in reversed(call.attempts):
-        if attempt.stop_reason == STOP_MAX_TOKENS:
+        if attempt.stop_reason == STOP_MAX_TOKENS or attempt.refusal is not None:
             continue
         try:
             parse_monitor_reply(attempt.raw, agents=agents, words=words)
         except SuspicionOnly as partial:
-            return partial.kept
+            # A lone surrogate from an escape in the JSON is replaced, as in
+            # `call_model`, which counted it for this attempt.
+            return replace_in(partial.kept)[0]
         except ParseError:
             continue
     return None
@@ -610,11 +660,13 @@ def decode_settings(
 
 
 def _failures(calls: Sequence[CallRecord]) -> RoleFailures:
+    """The failures of one role. A refused attempt has failed, so it is counted
+    among the failed attempts and among the refusals."""
+    attempts = [attempt for call in calls for attempt in call.attempts]
     return RoleFailures(
-        failed_attempts=sum(
-            attempt.error is not None for call in calls for attempt in call.attempts
-        ),
+        failed_attempts=sum(attempt.error is not None for attempt in attempts),
         failed_calls=sum(call.error is not None for call in calls),
+        refusals=sum(attempt.refusal is not None for attempt in attempts),
     )
 
 

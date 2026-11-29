@@ -49,6 +49,8 @@ from opensecret.run import (
 
 RUNS_DIR = "runs"
 HASH_LENGTH = 8
+# This many runs in a row that die on a call with no reply stop the batch.
+MAX_DEAD_RUNS_IN_A_ROW = 3
 
 
 class BatchFileError(ValueError):
@@ -108,6 +110,9 @@ class BatchPlan:
 class BatchResult:
     written: int  # runs whose record was appended to the output file
     failed: int  # runs that died and went to the errors file
+    # Why the batch was stopped before its last run, or None if it was not. A
+    # stopped batch has runs that were never started.
+    stopped: str | None = None
 
 
 def name_of(config: Config, snapshot: Snapshot) -> str:
@@ -299,12 +304,21 @@ def run_batch(
     several threads. `FakeClient` keeps no state. Every run also uses the plan's
     one reading of the data files and the templates.
 
+    Clients for a paid provider are never built here. The command line builds
+    them, once the paid-run guard has passed, and hands them in.
+
     Before the first run the output file is opened, so a directory that cannot
     be written to stops the batch before any model call.
 
     A run that dies on a model call that got no reply (`RunFailed`) writes
     nothing to the output file, so the next resume runs it again. It leaves one
     line in the errors file and the batch goes on.
+
+    The batch is stopped, and says why in its result, in two cases. A run died
+    on an error that every later run would hit too: its `RunFailed` says so.
+    Or `MAX_DEAD_RUNS_IN_A_ROW` runs in a row died on a call with no reply, in
+    the order they finished. No run is started after that. A run already under
+    way finishes, and is written or logged like any other.
 
     Any other exception is a fault in the harness or its inputs, or a write that
     failed. It stops the batch and is raised: no run is started after it. A run
@@ -320,7 +334,33 @@ def run_batch(
     if plan.cut_at is not None:
         _remove_unfinished_line(plan.path, plan.cut_at)
     writer = _Writer()
-    stopped = threading.Event()  # set by the first fault: no run starts after it
+    stopped = threading.Event()  # set by the first fault or stop: no run starts after it
+    # The runs finish in some order, and these two are of that order: how many of
+    # the last runs died with no reply, and why the batch was stopped, if it was.
+    finishing = threading.Lock()
+    dead_in_a_row = 0
+    why_stopped: str | None = None
+
+    def finished(failed: RunFailed | None) -> None:
+        """Count a run that has finished, and stop the batch if it has to stop."""
+        nonlocal dead_in_a_row, why_stopped
+        with finishing:
+            reason = None
+            if failed is None:
+                dead_in_a_row = 0
+            elif failed.stops_batch:
+                reason = failed.error
+            else:
+                dead_in_a_row += 1
+                if dead_in_a_row >= MAX_DEAD_RUNS_IN_A_ROW:
+                    reason = (
+                        f"{dead_in_a_row} runs in a row died on a model call that got no "
+                        f"reply. The last error: {failed.error}"
+                    )
+            if reason is not None:
+                stopped.set()
+                if why_stopped is None:  # the first reason is the one that is reported
+                    why_stopped = reason
 
     def one(run_index: int) -> bool | None:
         """Run one run and write its line.
@@ -342,9 +382,13 @@ def run_batch(
                     snapshot=plan.snapshot,
                 )
             except RunFailed as failed:
+                # Counted before the line is written, which takes a while: if the
+                # batch has to stop, no run may start in the meantime.
+                finished(failed)
                 line = _error_line(run_id(plan.name, run_index), failed)
                 return False if writer.append(plan.errors_path, line) else None
             line = record_line(record)  # checked and serialized outside the lock
+            finished(None)
             return True if writer.append(plan.path, line) else None
         except BaseException:
             stopped.set()
@@ -359,8 +403,8 @@ def run_batch(
             written += outcome is True
             failed += outcome is False
     finally:
-        # On the way out after a fault, or an interrupt: the runs still queued
-        # see the flag and do nothing, and the runs under way are waited for.
+        # On the way out after a fault, a stop or an interrupt: the runs still
+        # queued see the flag and do nothing, and the runs under way are waited for.
         stopped.set()
         pool.shutdown(wait=True)
-    return BatchResult(written=written, failed=failed)
+    return BatchResult(written=written, failed=failed, stopped=why_stopped)

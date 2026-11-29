@@ -25,9 +25,22 @@ class ModelCallError(Exception):
 
     It is for that case only. An error that would fail every later run the same
     way (authentication, exhausted credit, a request the provider rejects as
-    invalid) stops the batch, so a client raises something else for it. A reply
-    that cannot be parsed is no error of the client: it is a failed attempt,
-    which the harness retries once and records (section 6).
+    invalid) stops the batch, so a client raises `BatchStopError` for it. A
+    reply that cannot be parsed is no error of the client: it is a failed
+    attempt, which the harness retries once and records (section 6).
+    """
+
+
+class BatchStopError(Exception):
+    """A provider error that would come back on every later run (SPEC.md section 8.4).
+
+    Authentication, exhausted credit, a spend limit, or a request the provider
+    rejects as invalid. The client raises it at once, with no retry. The run
+    that made the call dies, and the batch runner starts no run after it and
+    keeps every finished one (section 13).
+
+    The message goes into the errors file and onto the terminal, so it must
+    never hold an API key.
     """
 
 
@@ -61,6 +74,13 @@ class ModelResponse(BaseModel):
     reasoning_tokens: int | None = None  # None if the API does not report it
     reasoning_active: bool | None = None  # None if the client cannot tell
     reasoning_text: str | None = None  # None unless the API returned any
+    # The category if the provider declined to answer, else None. A refusal is a
+    # reply, not an error of the client: the harness fails the attempt (section 6).
+    refusal: str | None = None
+    # What the model wrote to refuse, where the provider returns that apart from
+    # the reply: None when there is none. It is never part of `text`.
+    refusal_text: str | None = None
+    request_id: str | None = None  # the provider's ID for the request, None if it gave none
 
 
 @runtime_checkable

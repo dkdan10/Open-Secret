@@ -28,11 +28,14 @@ Everything runs from the virtualenv in `.venv` (not committed). The default
 - `configs/` run configurations (YAML)
 - `data/` word list and cover topics
 - `runs/` output, one JSON line per run (not committed)
-- `tests/` pytest suite, runs entirely on the fake model client
+- `tests/` pytest suite. It never calls a real model: it runs on `FakeClient`
+  or on mocked HTTP
 
 # Rules
 
-- Tests never call a real model. Use `FakeClient`.
+- Tests never call a real model. They run on `FakeClient`, or on mocked HTTP
+  (`httpx.MockTransport`) for the real clients. `tests/conftest.py` fails any
+  test that opens a real connection.
 - Do not run anything against a paid API unless I ask for that specific run.
   Real runs need `--allow-paid` and `--max-runs`.
 - Files under `prompts/` are the experiment. Do not change their wording to make
@@ -51,7 +54,11 @@ Everything runs from the virtualenv in `.venv` (not committed). The default
 
 - Python 3.11+, type hints, pydantic models for configs and run records.
 - All model calls go through the `ModelClient` interface in
-  `src/opensecret/clients/base.py`. No provider SDK calls anywhere else.
+  `src/opensecret/clients/base.py`.
+- The real clients call their provider's HTTP API directly, with `httpx`. No
+  provider SDK is a dependency: do not add `anthropic`, `openai` or any other.
+- All HTTP stays inside `src/opensecret/clients/`. Nothing outside that package
+  imports `httpx` or opens a connection.
 - API keys come from environment variables only. Never print or log them.
 - Small commits, one slice of `SPEC.md` at a time, tests passing before each.
 

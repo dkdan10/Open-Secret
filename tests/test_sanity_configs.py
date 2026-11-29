@@ -15,7 +15,7 @@ import yaml
 
 from helpers import REPO
 from opensecret.batch import plan_batch, run_batch
-from opensecret.config import Config, load_config
+from opensecret.config import Config, ModelBlock, load_config
 from opensecret.records import RunRecord
 from opensecret.run import run_one
 
@@ -211,3 +211,45 @@ def test_sanity_config_runs_as_a_batch_as_it_is(
     assert sorted(record.run_index for record in found) == [0, 1, 2, 3]
     assert all(record.totals.calls == calls_per_run for record in found)
     assert not plan.errors_path.exists()
+
+
+# --- the example blocks for a real run ------------------------------------------------------
+#
+# The configs run on the fake model as they are. Each shows, as comments, a
+# model block for every real provider, for the day its three blocks are replaced.
+
+EVERY_CONFIG = ["configs/default.yaml", *SANITY]
+EXAMPLE = "#   {provider: "
+
+
+def example_blocks(path: str) -> list[ModelBlock]:
+    lines = (REPO / path).read_text(encoding="utf-8").splitlines()
+    shown = [line.removeprefix("#   ") for line in lines if line.startswith(EXAMPLE)]
+    return [ModelBlock.model_validate(yaml.safe_load(line)) for line in shown]
+
+
+@pytest.mark.parametrize("path", EVERY_CONFIG)
+def test_config_shows_a_valid_block_for_every_real_provider(path: str) -> None:
+    examples = example_blocks(path)
+
+    assert sorted(example.provider for example in examples) == [
+        "anthropic",
+        "openai",
+        "openai_compat",
+    ]
+    assert all(example.api_key_env for example in examples)
+
+
+@pytest.mark.parametrize("path", EVERY_CONFIG)
+def test_the_openai_example_sends_store_false(path: str) -> None:
+    (openai,) = [example for example in example_blocks(path) if example.provider == "openai"]
+
+    assert openai.extra == {"store": False}
+
+
+@pytest.mark.parametrize("path", EVERY_CONFIG)
+def test_the_examples_are_comments_and_change_no_config(path: str) -> None:
+    config = load_config(REPO / path)
+
+    blocks = [config.agent_model, config.monitor_model, config.judge_model]
+    assert {block.provider for block in blocks} == {"fake"}

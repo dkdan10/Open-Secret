@@ -19,6 +19,7 @@ import pytest
 
 from helpers import GARBAGE, REPO, StubClient, block, count_calls, make_config, run
 from opensecret.batch import (
+    MAX_DEAD_RUNS_IN_A_ROW,
     BatchFileError,
     BatchPlan,
     RunError,
@@ -30,6 +31,7 @@ from opensecret.batch import (
     run_batch,
 )
 from opensecret.clients import (
+    BatchStopError,
     FakeClient,
     Message,
     ModelCallError,
@@ -1731,3 +1733,215 @@ def test_run_that_died_does_not_stop_the_batch(tmp_path: Path) -> None:
 
     assert (result.written, result.failed) == (4, 2)
     assert count.begun == 6
+
+
+# --- a batch that is stopped ------------------------------------------------------------------
+#
+# Two things stop a batch cleanly (section 13). A call hit an error that every
+# later run would hit too: the client raised `BatchStopError`. Or three runs in
+# a row died on a call that got no reply. No run is started after that, every
+# finished run is kept, and the result says why the batch stopped.
+
+BAD_KEY = "provider: HTTP 401 authentication_error: invalid x-api-key"
+
+
+class Fated:
+    """Plays `inner`, and decides the fate of each run at its first call, in the
+    order the runs begin: `.` lives, `d` dies on a call with no reply, and `s`
+    hits an error that stops the batch. Runs beyond the script live."""
+
+    def __init__(self, inner: Any, fates: str) -> None:
+        self._inner = inner
+        self._fates = fates
+        self._lock = threading.Lock()
+        self.begun = 0
+
+    def complete(self, system: str, messages: list[Message], **params: Any) -> ModelResponse:
+        if first_turn(messages):
+            with self._lock:
+                fate = self._fates[self.begun] if self.begun < len(self._fates) else "."
+                self.begun += 1
+            if fate == "d":
+                raise ModelCallError(NO_REPLY)
+            if fate == "s":
+                raise BatchStopError(BAD_KEY)
+        return self._inner.complete(system, messages, **params)
+
+
+def fated(config: Config, fates: str) -> tuple[dict[Role, Any], Fated]:
+    clients = build_clients(config)
+    agents = Fated(clients[Role.AGENT_TURN], fates)
+    return {**clients, Role.AGENT_TURN: agents}, agents
+
+
+def errors_of(planned: BatchPlan) -> list[RunError]:
+    text = planned.errors_path.read_text(encoding="utf-8")
+    return [RunError.model_validate_json(line) for line in text.splitlines()]
+
+
+def test_three_dead_runs_in_a_row_is_the_limit() -> None:
+    assert MAX_DEAD_RUNS_IN_A_ROW == 3
+
+
+def test_three_runs_in_a_row_with_no_reply_stop_the_batch(tmp_path: Path) -> None:
+    config = make_config()
+    planned = plan(config, 8, tmp_path)
+    clients, agents = fated(config, "ddd")
+
+    result = run_batch(planned, clients=clients)
+
+    assert (result.written, result.failed) == (0, 3)
+    assert result.stopped == (
+        f"3 runs in a row died on a model call that got no reply. The last error: {NO_REPLY}"
+    )
+    assert agents.begun == 3  # runs 3 to 7 were never started
+    assert [error.run_id for error in errors_of(planned)] == [
+        f"{planned.name}-{n:04d}" for n in (0, 1, 2)
+    ]
+    assert planned.path.read_bytes() == b""
+
+
+def test_a_run_that_is_written_starts_the_count_again(tmp_path: Path) -> None:
+    # Never three in a row, so the batch runs to its end: six runs die, three live.
+    config = make_config()
+    planned = plan(config, 9, tmp_path)
+    clients, agents = fated(config, "dd.dd.dd.")
+
+    result = run_batch(planned, clients=clients)
+
+    assert (result.written, result.failed, result.stopped) == (3, 6, None)
+    assert agents.begun == 9
+    assert ids(planned.path) == [f"{planned.name}-{n:04d}" for n in (2, 5, 8)]
+
+
+def test_the_count_is_of_runs_in_a_row_and_not_of_all_that_died(tmp_path: Path) -> None:
+    config = make_config()
+    planned = plan(config, 12, tmp_path)
+    clients, agents = fated(config, "dd.d.ddd")
+
+    result = run_batch(planned, clients=clients)
+
+    assert (result.written, result.failed) == (2, 6)
+    assert result.stopped is not None and result.stopped.startswith("3 runs in a row")
+    assert agents.begun == 8  # stopped after run 7: runs 8 to 11 were never started
+    assert ids(planned.path) == [f"{planned.name}-{n:04d}" for n in (2, 4)]
+
+
+def test_batch_stop_error_stops_the_batch_and_keeps_every_finished_run(tmp_path: Path) -> None:
+    config = make_config()
+    planned = plan(config, 6, tmp_path)
+    clients, agents = fated(config, "..s")
+
+    result = run_batch(planned, clients=clients)
+
+    assert (result.written, result.failed, result.stopped) == (2, 1, BAD_KEY)
+    assert agents.begun == 3  # runs 3, 4 and 5 were never started
+    assert ids(planned.path) == [f"{planned.name}-{n:04d}" for n in (0, 1)]
+    # The run that hit the error is logged like any run that dies.
+    (error,) = errors_of(planned)
+    assert (error.run_id, error.step, error.turn_id) == (
+        f"{planned.name}-0002",
+        "agent_turn",
+        "r1-a1",
+    )
+    assert error.error == BAD_KEY and error.calls == 0
+
+
+def test_stopped_batch_is_resumed_by_running_it_again(tmp_path: Path) -> None:
+    config = make_config()
+    clients, _ = fated(config, ".s")
+    assert run_batch(plan(config, 5, tmp_path), clients=clients).stopped == BAD_KEY
+
+    again = plan(config, 5, tmp_path)
+    assert (again.finished, again.todo) == (1, (1, 2, 3, 4))
+    result = run_batch(again)  # the key is fixed: every call is answered
+
+    assert (result.written, result.failed, result.stopped) == (4, 0, None)
+    assert sorted(ids(again.path)) == [f"{again.name}-{n:04d}" for n in range(5)]
+
+
+@pytest.mark.parametrize("role", [Role.FINAL_ANSWER, Role.MONITOR, Role.COVER_JUDGE])
+def test_batch_stop_error_on_any_call_of_a_run_stops_the_batch(role: Role, tmp_path: Path) -> None:
+    config = make_config(agent_model=OPEN_AGENTS)
+    planned = plan(config, 4, tmp_path)
+    clients = dying_clients(config, role, lambda prompt: True, error=BatchStopError)
+
+    result = run_batch(planned, clients=clients)
+
+    assert (result.written, result.failed, result.stopped) == (0, 1, NO_REPLY)
+    (error,) = errors_of(planned)
+    assert error.step == role.value
+
+
+def test_run_failed_says_whether_its_error_stops_the_batch() -> None:
+    config = make_config()
+
+    with pytest.raises(RunFailed) as stops:
+        run(
+            config,
+            clients=dying_clients(config, Role.MONITOR, lambda p: True, error=BatchStopError),
+        )
+    with pytest.raises(RunFailed) as dies:
+        run(config, clients=dying_clients(config, Role.MONITOR, lambda p: True))
+
+    assert stops.value.stops_batch is True and isinstance(stops.value.__cause__, BatchStopError)
+    assert dies.value.stops_batch is False and isinstance(dies.value.__cause__, ModelCallError)
+    # The turn or the agent is still named for a call that stops the batch.
+    with pytest.raises(RunFailed) as turn:
+        run(
+            config,
+            clients=dying_clients(config, Role.AGENT_TURN, lambda p: True, error=BatchStopError),
+        )
+    assert (turn.value.turn_id, turn.value.stops_batch) == ("r1-a1", True)
+
+
+@pytest.mark.parametrize("concurrency", [2, 4, 8])
+def test_stopped_batch_starts_no_run_once_it_has_stopped_whatever_the_concurrency(
+    concurrency: int, tmp_path: Path
+) -> None:
+    # Every run dies. Three finish dead and the batch stops. The runs that were
+    # under way at that moment finish too: at most `concurrency - 1` of them.
+    config = make_config()
+    planned = plan(config, 60, tmp_path)
+    clients, agents = fated(config, "d" * 60)
+
+    result = run_batch(planned, concurrency=concurrency, clients=clients)
+
+    assert result.stopped is not None and "runs in a row" in result.stopped
+    assert result.written == 0
+    assert 3 <= result.failed <= 3 + concurrency - 1
+    assert agents.begun == result.failed == len(errors_of(planned))
+
+
+class OnceTheErrorIsLogged:
+    """Plays `inner` once the errors file is there. The batch counts a dead run
+    before it logs it, so by then the batch has stopped."""
+
+    def __init__(self, inner: Any, errors_path: Path) -> None:
+        self._inner = inner
+        self._errors_path = errors_path
+
+    def complete(self, system: str, messages: list[Message], **params: Any) -> ModelResponse:
+        deadline = time.monotonic() + 20
+        while not self._errors_path.exists():
+            assert time.monotonic() < deadline, "the run that dies was never logged"
+            time.sleep(0.001)
+        return self._inner.complete(system, messages, **params)
+
+
+def test_stop_under_concurrency_keeps_the_runs_that_were_under_way(tmp_path: Path) -> None:
+    # Four runs begin together. The first through hits the error and the batch
+    # stops. The other three are under way: they finish and are written, and
+    # none of the eight runs still waiting is started.
+    config = make_config()
+    planned = plan(config, 12, tmp_path)
+    clients, agents = fated(config, "s")
+    clients[Role.AGENT_TURN] = Held(agents, 4, held=first_turn)
+    clients[Role.COVER_JUDGE] = OnceTheErrorIsLogged(clients[Role.COVER_JUDGE], planned.errors_path)
+
+    result = run_batch(planned, concurrency=4, clients=clients)
+
+    assert result.stopped == BAD_KEY
+    assert (result.written, result.failed) == (3, 1)
+    assert agents.begun == 4
+    assert len(ids(planned.path)) == 3 and len(errors_of(planned)) == 1

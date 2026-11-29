@@ -327,7 +327,9 @@ def test_same_model_compares_provider_and_model_only() -> None:
 
 
 def test_same_model_name_on_another_provider_is_a_different_model() -> None:
-    monitor = block(provider="openai_compat")
+    monitor = block(
+        provider="openai_compat", base_url="https://compat.test/v1", api_key_env="COMPAT_KEY"
+    )
     assert Config.model_validate(minimal(setting="B", monitor_model=monitor)).setting == "B"
     rejected(minimal(setting="A", monitor_model=monitor), match="the same model")
 
@@ -505,7 +507,7 @@ def test_extra_number_that_json_cannot_write_is_rejected(value: Any) -> None:
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("provider", "openai"),
+        ("provider", "openrouter"),
         ("max_tokens", 0),
         ("temperature", -1.0),
         ("temperature", math.inf),
@@ -514,3 +516,397 @@ def test_extra_number_that_json_cannot_write_is_rejected(value: Any) -> None:
 )
 def test_bad_model_block_value_is_rejected(field: str, value: Any) -> None:
     rejected_at(ModelBlock, block(**{field: value}), field)
+
+
+# --- the real providers ------------------------------------------------------
+#
+# A block for a real provider has what its client needs and nothing the client
+# would ignore (SPEC.md section 9). No test here builds a client or reads a key.
+
+REAL: dict[str, dict[str, Any]] = {
+    "openai": {"api_key_env": "OPENAI_API_KEY"},
+    "openai_compat": {
+        "api_key_env": "FEATHERLESS_API_KEY",
+        "base_url": "https://api.featherless.ai/v1",
+    },
+    "anthropic": {"api_key_env": "ANTHROPIC_API_KEY", "anthropic_version": "2023-06-01"},
+}
+REAL_PROVIDERS = sorted(REAL)
+
+
+def real(provider: str, **changes: Any) -> dict[str, Any]:
+    return block("some-model", provider=provider, **{**REAL[provider], **changes})
+
+
+def without(data: dict[str, Any], field: str) -> dict[str, Any]:
+    return {name: value for name, value in data.items() if name != field}
+
+
+def bad_block(data: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValidationError, match=match):
+        ModelBlock.model_validate(data)
+
+
+@pytest.mark.parametrize("provider", REAL_PROVIDERS)
+def test_real_provider_block_is_accepted(provider: str) -> None:
+    model = ModelBlock.model_validate(real(provider))
+
+    assert (model.provider, model.model) == (provider, "some-model")
+    assert model.api_key_env == REAL[provider]["api_key_env"]
+
+
+def test_the_providers_are_these_four() -> None:
+    for provider in ("fake", "openai", "openai_compat", "anthropic"):
+        data = block() if provider == "fake" else real(provider)
+        assert ModelBlock.model_validate(data).provider == provider
+    for unknown in ("openrouter", "featherless", "OpenAI", ""):
+        rejected_at(ModelBlock, block(provider=unknown), "provider")
+
+
+@pytest.mark.parametrize("provider", REAL_PROVIDERS)
+def test_real_provider_needs_api_key_env(provider: str) -> None:
+    bad_block(without(real(provider), "api_key_env"), f"provider `{provider}` needs `api_key_env`")
+
+
+def test_api_key_env_is_a_name_and_cannot_be_empty() -> None:
+    rejected_at(ModelBlock, real("openai", api_key_env=""), "api_key_env")
+
+
+def test_openai_compat_needs_base_url() -> None:
+    bad_block(without(real("openai_compat"), "base_url"), "`openai_compat` needs `base_url`")
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_base_url_is_optional_where_the_provider_has_an_address_of_its_own(provider: str) -> None:
+    assert ModelBlock.model_validate(real(provider)).base_url is None
+    moved = ModelBlock.model_validate(real(provider, base_url="https://gateway.test/v1"))
+    assert moved.base_url == "https://gateway.test/v1"
+
+
+def test_anthropic_needs_a_version_and_there_is_no_default() -> None:
+    bad_block(
+        without(real("anthropic"), "anthropic_version"),
+        "provider `anthropic` needs `anthropic_version`.*It has no default",
+    )
+
+
+@pytest.mark.parametrize("provider", ["fake", "openai", "openai_compat"])
+def test_anthropic_version_is_for_anthropic_only(provider: str) -> None:
+    data = block() if provider == "fake" else real(provider)
+
+    bad_block({**data, "anthropic_version": "2023-06-01"}, "for the anthropic provider only")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("base_url", "https://api.example.com/v1"), ("api_key_env", "A_KEY")]
+)
+def test_fake_block_takes_no_field_of_a_real_provider(field: str, value: str) -> None:
+    bad_block(block(**{field: value}), f"`{field}` is for a real provider, not `fake`")
+
+
+PLAIN_HTTPS = "`base_url` must be a plain https URL"
+
+
+@pytest.mark.parametrize(
+    ("base_url", "because"),
+    [
+        # Not https: a key would go out in the clear.
+        ("http://api.example.com/v1", "it does not start with https://"),
+        ("http://localhost.example.com/v1", "it does not start with https://"),
+        ("http://127.0.0.1.example.com/v1", "it does not start with https://"),
+        ("ftp://api.example.com/v1", "it does not start with https://"),
+        ("api.example.com/v1", "it has no host name"),
+        ("https://", "it has no host name"),
+        ("https:///v1", "it has no host name"),
+        ("", "it has no host name"),
+        # User info: httpx would send it as the Authorization header, in place of the key.
+        ("https://user:pw@api.example.com/v1", "it has a user name or a password"),
+        ("https://user@api.example.com/v1", "it has a user name or a password"),
+        ("https://:pw@api.example.com/v1", "it has a user name or a password"),
+        ("https://api.example.com@evil.example/v1", "it has a user name or a password"),
+        ("http://user:pw@localhost:8000/v1", "it has a user name or a password"),
+        # A port that is not one.
+        ("https://api.example.com:notaport/v1", "its host or its port cannot be read"),
+        ("https://api.example.com:99999/v1", "its host or its port cannot be read"),
+        ("https://api.example.com:-1/v1", "its host or its port cannot be read"),
+        ("https://api.example.com:0/v1", "its port is not a number from 1 to 65535"),
+        ("https://api.example.com:/v1", "its port is not a number from 1 to 65535"),
+        ("https://api.example.com:0443/v1", "its port is not a number from 1 to 65535"),
+        # Anything after the path.
+        ("https://api.example.com/v1?key=1", "it has a query or a fragment"),
+        ("https://api.example.com/v1?", "it has a query or a fragment"),
+        ("https://api.example.com/v1#top", "it has a query or a fragment"),
+        # Spaces and characters that cannot be in a URL.
+        (" https://api.example.com/v1", "it holds a space"),
+        ("https://api.example.com/v1 ", "it holds a space"),
+        ("https://api.example.com/v1\n", "it holds a space"),
+        ("https://api.exa mple.com/v1", "it holds a space"),
+        ("https://api.example.com/\x00v1", "it holds a space"),
+        # A host that is not a host name.
+        ("https://api_example.com/v1", "it has no host name, or one with a character"),
+        ("https://api.example.com\\evil/v1", "it has no host name, or one with a character"),
+        ("https://[::1]:8000/v1", "it has no host name, or one with a character"),
+        ("https://-bad.example/v1", "it has no host name, or one with a character"),
+    ],
+)
+def test_base_url_must_be_a_plain_https_url(base_url: str, because: str) -> None:
+    with pytest.raises(ValidationError) as refused:
+        ModelBlock.model_validate(real("openai_compat", base_url=base_url))
+
+    (error,) = refused.value.errors()
+    assert PLAIN_HTTPS in error["msg"]
+    assert f"This one is refused: {because}" in error["msg"]
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "openai_compat"])
+def test_base_url_is_checked_on_every_real_provider(provider: str) -> None:
+    bad_block(real(provider, base_url="https://user:pw@gateway.test/v1"), PLAIN_HTTPS)
+
+
+def test_the_message_of_a_refused_base_url_does_not_repeat_its_password() -> None:
+    with pytest.raises(ValidationError) as refused:
+        ModelBlock.model_validate(real("openai", base_url="https://user:hunter2@gateway.test/v1"))
+
+    (error,) = refused.value.errors()
+    assert "hunter2" not in error["msg"]
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://api.featherless.ai/v1",
+        "https://api.featherless.ai/v1/",
+        "https://api.featherless.ai",
+        "https://API.Example.com:8443/some/path-1.0/v1",
+        "https://10.0.0.7:8443/v1",
+        "http://localhost:8000/v1",
+        "http://localhost/v1",
+        "http://127.0.0.1:1234/v1",
+    ],
+)
+def test_plain_https_url_is_accepted_and_plain_http_on_this_machine_only(base_url: str) -> None:
+    assert ModelBlock.model_validate(real("openai_compat", base_url=base_url)).base_url == base_url
+
+
+def test_bad_base_url_is_refused_when_the_config_is_loaded(tmp_path: Path) -> None:
+    model = real("openai_compat", base_url="https://api.example.com:notaport/v1")
+    config = minimal(agent_model={**model, "temperature": 1.0}, monitor_model=model)
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    with pytest.raises(ValidationError, match="its host or its port cannot be read"):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "2023-6-1",
+        "20230601",
+        "2023-13-01",
+        "2023-02-30",
+        "latest",
+        " 2023-06-01",
+        "2023-06-01T00:00",
+        "",
+    ],
+)
+def test_anthropic_version_must_be_a_date(version: str) -> None:
+    bad_block(real("anthropic", anthropic_version=version), "must be a date written YYYY-MM-DD")
+
+
+def anthropic_yaml(tmp_path: Path, agent_version: str) -> Path:
+    """A config on Anthropic, with the agent block's version written as given."""
+    config = minimal()
+    del config["agent_model"], config["monitor_model"]
+    shared = "provider: anthropic, model: m, max_tokens: 100, api_key_env: A_KEY"
+    text = (
+        yaml.safe_dump(config)
+        + f"agent_model: {{{shared}, temperature: 1.0, anthropic_version: {agent_version}}}\n"
+        + f'monitor_model: {{{shared}, temperature: 0.0, anthropic_version: "2023-06-01"}}\n'
+    )
+    path = tmp_path / "config.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_unquoted_version_in_yaml_is_refused_with_the_way_to_write_it(tmp_path: Path) -> None:
+    # YAML reads an unquoted 2023-06-01 as a date, and the header is text.
+    with pytest.raises(ValidationError, match='write it in quotes, as "2023-06-01"'):
+        load_config(anthropic_yaml(tmp_path, "2023-06-01"))
+
+
+def test_quoted_version_in_yaml_is_kept_as_text(tmp_path: Path) -> None:
+    config = load_config(anthropic_yaml(tmp_path, '"2023-06-01"'))
+
+    assert config.agent_model.anthropic_version == "2023-06-01"
+
+
+@pytest.mark.parametrize("version", ["2026-10-21", "2026-10-22", "2027-01-15"])
+def test_no_temperature_from_the_version_that_removed_it(version: str) -> None:
+    bad_block(
+        real("anthropic", anthropic_version=version, temperature=1.0),
+        f"`temperature` must be null with `anthropic_version` {version}",
+    )
+    bad_block(real("anthropic", anthropic_version=version, temperature=0.0), "must be null")
+    model = ModelBlock.model_validate(
+        real("anthropic", anthropic_version=version, temperature=None)
+    )
+    assert (model.anthropic_version, model.temperature) == (version, None)
+
+
+@pytest.mark.parametrize("version", ["2023-06-01", "2026-10-20"])
+def test_an_earlier_version_may_have_a_temperature(version: str) -> None:
+    model = ModelBlock.model_validate(real("anthropic", anthropic_version=version, temperature=0.3))
+
+    assert model.temperature == 0.3
+
+
+def test_a_config_on_the_new_version_decodes_with_no_temperature() -> None:
+    model = real("anthropic", anthropic_version="2026-10-21", temperature=None)
+
+    config = Config.model_validate(minimal(agent_model=model, monitor_model=model))
+
+    # `decode_temperature` stays 0.0, and a model with no temperature is sent none.
+    assert config.decode_temperature == 0.0 and config.monitor_model.temperature is None
+
+
+@pytest.mark.parametrize(
+    ("provider", "key"),
+    [
+        *[
+            ("anthropic", key)
+            for key in (
+                "model",
+                "messages",
+                "system",
+                "max_tokens",
+                "temperature",
+                "seed",
+                "stream",
+            )
+        ],
+        *[
+            ("openai", key)
+            for key in (
+                "model",
+                "input",
+                "instructions",
+                "max_output_tokens",
+                "temperature",
+                "seed",
+                "stream",
+            )
+        ],
+        *[
+            ("openai_compat", key)
+            for key in (
+                "model",
+                "messages",
+                "max_tokens",
+                "max_completion_tokens",
+                "temperature",
+                "seed",
+                "stream",
+            )
+        ],
+    ],
+)
+def test_extra_may_not_name_a_field_the_client_builds(provider: str, key: str) -> None:
+    bad_block(
+        real(provider, extra={key: 1}), f"`extra` may not name `{key}` on provider `{provider}`"
+    )
+
+
+def test_every_reserved_key_in_extra_is_named() -> None:
+    bad_block(
+        real("openai", extra={"stream": True, "store": False, "model": "other"}),
+        "`extra` may not name `model`, `stream` on provider `openai`",
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider", "extra"),
+    [
+        ("anthropic", {"thinking": {"type": "adaptive"}, "output_config": {"effort": "low"}}),
+        ("anthropic", {"top_p": 0.99, "stop_sequences": ["x"]}),
+        ("openai", {"store": False, "reasoning": {"effort": "none"}}),
+        ("openai_compat", {"chat_template_kwargs": {"enable_thinking": False}, "top_k": 40}),
+    ],
+)
+def test_extra_takes_every_other_option(provider: str, extra: dict[str, Any]) -> None:
+    assert ModelBlock.model_validate(real(provider, extra=extra)).extra == extra
+
+
+def test_extra_of_a_fake_block_is_only_stored_and_may_name_anything_but_a_seed() -> None:
+    extra = {"model": "x", "stream": True, "max_tokens": 1}
+
+    assert ModelBlock.model_validate(block(extra=extra)).extra == extra
+    bad_block(block(extra={"seed": 7}), "`extra` may not name `seed` on provider `fake`")
+
+
+@pytest.mark.parametrize("provider", ["fake", "openai", "openai_compat", "anthropic"])
+def test_extra_may_not_name_a_seed_on_any_provider(provider: str) -> None:
+    # The record says whether a seed was sent. One in `extra` would be sent, or
+    # stored, beside a record that says something else.
+    data = block() if provider == "fake" else real(provider)
+
+    bad_block({**data, "extra": {"seed": 7}}, f"may not name `seed` on provider `{provider}`")
+    bad_block({**data, "extra": {"seed": None}}, "may not name `seed`")
+
+
+def test_timeout_is_300_seconds_unless_the_block_says_otherwise() -> None:
+    assert ModelBlock.model_validate(block()).timeout_s == 300.0
+    for provider in REAL_PROVIDERS:
+        assert ModelBlock.model_validate(real(provider)).timeout_s == 300.0
+    assert ModelBlock.model_validate(real("openai", timeout_s=45)).timeout_s == 45.0
+    assert ModelBlock.model_validate(real("openai", timeout_s=0.5)).timeout_s == 0.5
+
+
+@pytest.mark.parametrize("value", [0, -1, math.inf, math.nan, None, "soon"])
+def test_bad_timeout_is_rejected(value: Any) -> None:
+    rejected_at(ModelBlock, real("anthropic", timeout_s=value), "timeout_s")
+
+
+def test_resolved_config_holds_every_field_of_a_real_block_and_reads_back() -> None:
+    agents = real(
+        "anthropic", temperature=1.0, timeout_s=120, extra={"thinking": {"type": "disabled"}}
+    )
+    judge = real("openai_compat", base_url="http://localhost:8000/v1")
+    config = Config.model_validate(
+        minimal(agent_model=agents, monitor_model=real("anthropic"), judge_model=judge)
+    )
+
+    dumped = json.loads(config.model_dump_json())
+
+    assert Config.model_validate(dumped) == config
+    assert dumped["agent_model"] == {
+        "provider": "anthropic",
+        "model": "some-model",
+        "temperature": 1.0,
+        "max_tokens": 100,
+        "extra": {"thinking": {"type": "disabled"}},
+        "script": None,
+        "base_url": None,
+        "api_key_env": "ANTHROPIC_API_KEY",  # the name of a variable, never a key
+        "anthropic_version": "2023-06-01",
+        "timeout_s": 120.0,
+    }
+    assert dumped["judge_model"]["base_url"] == "http://localhost:8000/v1"
+    assert dumped["judge_model"]["anthropic_version"] is None
+
+
+def spec_examples() -> list[dict[str, Any]]:
+    """The model blocks that SPEC.md section 9 shows for the real providers."""
+    spec = (REPO / "SPEC.md").read_text(encoding="utf-8")
+    after = spec.split("A model block for each real provider looks like this.", 1)[1]
+    fenced = after.split("```yaml\n", 1)[1].split("```", 1)[0]
+    return [yaml.safe_load(chunk) for chunk in fenced.strip().split("\n\n")]
+
+
+def test_the_examples_in_the_spec_are_valid_blocks() -> None:
+    examples = [ModelBlock.model_validate(example) for example in spec_examples()]
+
+    assert [example.provider for example in examples] == ["anthropic", "openai", "openai_compat"]
+    openai = examples[1]
+    assert openai.extra == {"store": False}  # or OpenAI keeps every response for 30 days

@@ -1,14 +1,17 @@
 """The command line (SPEC.md section 13).
 
     python -m opensecret.cli run <config> --runs N [--concurrency K] [--dry-run]
+                                 [--allow-paid --max-runs M]
     python -m opensecret.cli show <file> <run_id>
 
 Paths in a config are relative to the working directory, so run the commands
 from the repo root.
 
-The paid-run guard (`--allow-paid` and `--max-runs`) comes with the real
-providers in slice 6. Until then a config that names a provider other than
-`fake` is refused before any run: there is no client for it.
+The paid-run guard: a config that names any provider but `fake` costs money to
+run. Such a command is refused unless it is given both `--allow-paid` and
+`--max-runs M`, and refused if it would execute more than M runs. `--dry-run`
+makes no call, so it needs neither flag and no API key, and it refuses nothing.
+It prints whether the same command without `--dry-run` would be refused.
 """
 
 import argparse
@@ -19,7 +22,7 @@ from pathlib import Path
 import yaml
 
 from opensecret.batch import RUNS_DIR, BatchPlan, open_output, plan_batch, run_batch
-from opensecret.clients import build_clients
+from opensecret.clients import build_clients, paid_providers
 from opensecret.config import load_config
 from opensecret.show import find_record, render_run
 
@@ -46,7 +49,74 @@ def describe(plan: BatchPlan) -> str:
             "note: the output file ends in an unfinished line. It is removed before the "
             "first run, and its run is executed again."
         )
+    paid = paid_providers(plan.config)
+    if paid:
+        lines.append(
+            f"paid providers:      {', '.join(paid)} (a real run needs --allow-paid and --max-runs)"
+        )
     return "\n".join(lines)
+
+
+class Refused(ValueError):
+    """A `run` command that the paid-run guard or `--max-runs` does not let through."""
+
+
+def reasons_to_refuse(plan: BatchPlan, *, allow_paid: bool, max_runs: int | None) -> list[str]:
+    """Why a command may not make its calls (section 13). Empty if it may.
+
+    A batch on a paid provider needs both `--allow-paid` and `--max-runs`.
+    `--max-runs` is a hard cap on the runs this command would execute, after
+    resume has left out the finished ones, on any batch it is given with. A
+    batch that is over the cap is refused whole: it is never trimmed to fit.
+    """
+    reasons = []
+    paid = paid_providers(plan.config)
+    if paid:
+        missing = [
+            flag
+            for flag, given in (("--allow-paid", allow_paid), ("--max-runs", max_runs is not None))
+            if not given
+        ]
+        if missing:
+            reasons.append(
+                f"this config calls a paid provider ({', '.join(paid)}), so the command "
+                f"needs both --allow-paid and --max-runs. Missing: {' and '.join(missing)}."
+            )
+    if max_runs is not None and len(plan.todo) > max_runs:
+        reasons.append(
+            f"{len(plan.todo)} runs would be executed, which is more than --max-runs "
+            f"{max_runs}. A batch is never trimmed to fit: raise --max-runs or lower --runs."
+        )
+    return reasons
+
+
+def check_guard(plan: BatchPlan, *, allow_paid: bool, max_runs: int | None) -> None:
+    """Refuse a command that may not make its calls."""
+    reasons = reasons_to_refuse(plan, allow_paid=allow_paid, max_runs=max_runs)
+    if reasons:
+        raise Refused(
+            f"{' '.join(reasons)} Nothing was run. "
+            "Add --dry-run to see the runs and model calls the command would make."
+        )
+
+
+def verdict(plan: BatchPlan, *, allow_paid: bool, max_runs: int | None) -> str | None:
+    """What a dry run says of the same command without `--dry-run`: whether it
+    would be refused. A dry run refuses nothing itself.
+
+    None if nothing here could refuse the command: the batch is not paid and no
+    `--max-runs` was given. The API key is not looked at, so a command that
+    passes here can still be refused for a key that is not set.
+    """
+    paid = paid_providers(plan.config)
+    if not paid and max_runs is None:
+        return None
+    reasons = reasons_to_refuse(plan, allow_paid=allow_paid, max_runs=max_runs)
+    if reasons:
+        return f"real command:        would be refused: {' '.join(reasons)}"
+    passed = "would not be refused by the paid-run guard or by --max-runs"
+    unchecked = ". The API key is not checked on a dry run" if paid else ""
+    return f"real command:        {passed}{unchecked}"
 
 
 def _refuse(error: Exception) -> int:
@@ -63,17 +133,26 @@ def _run(args: argparse.Namespace) -> int:
         plan = plan_batch(config, args.runs, root=Path("."), runs_dir=args.runs_dir)
         clients = None
         if not args.dry_run:
-            clients = build_clients(config)
+            check_guard(plan, allow_paid=args.allow_paid, max_runs=args.max_runs)
+            # The guard has passed, so the clients of a paid provider may be built.
+            # This is where a missing API key is found, before any call.
+            clients = build_clients(config, allow_paid=True)
             open_output(plan)  # somewhere to write, before any model call
-    except (ValueError, OSError, NotImplementedError, yaml.YAMLError) as error:
+    except (ValueError, OSError, yaml.YAMLError) as error:
         return _refuse(error)
     print(describe(plan))
     if args.dry_run:
+        would = verdict(plan, allow_paid=args.allow_paid, max_runs=args.max_runs)
+        if would is not None:
+            print(would)
         print("dry run: nothing was run and no model call was made")
         return OK
     result = run_batch(plan, concurrency=args.concurrency, clients=clients)
     print(f"runs written:        {result.written}")
     print(f"runs failed:         {result.failed}")
+    if result.stopped is not None:
+        print(f"runs not started:    {len(plan.todo) - result.written - result.failed}")
+        print(f"batch stopped:       {result.stopped}")
     if result.failed:
         print(f"errors:              {plan.errors_path}")
         print("The failed runs are not in the output file. Run the command again to retry them.")
@@ -117,6 +196,17 @@ def _parser() -> argparse.ArgumentParser:
         default=RUNS_DIR,
         metavar="DIR",
         help=f"where output goes (default: {RUNS_DIR})",
+    )
+    run.add_argument(
+        "--allow-paid",
+        action="store_true",
+        help="allow calls to a paid provider: any provider but `fake`. Needs --max-runs too",
+    )
+    run.add_argument(
+        "--max-runs",
+        type=_at_least_one,
+        metavar="M",
+        help="refuse the command if it would execute more than M runs. Nothing is trimmed",
     )
     run.set_defaults(handler=_run)
 

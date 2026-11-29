@@ -248,8 +248,9 @@ cover judge                  {"score": 0-10, "comment": "..."}
     are null.
   - The call still counts as failed: it is in `failed_calls`, and its `error`
     is the error left after the last attempt.
-  - Nothing is kept from an attempt that stopped on `max_tokens`, or from one
-    whose guesses could be read and whose suspicion could not.
+  - Nothing is kept from an attempt that stopped on `max_tokens`, from one that
+    was refused, or from one whose guesses could be read and whose suspicion
+    could not.
 - The cover judge's reply is the last JSON object in the reply text that parses
   and has a `score` key. Its `score` must be one that can be read (below), or
   the reply cannot be parsed. A `comment` that is missing or is not a string is
@@ -289,10 +290,37 @@ cover judge                  {"score": 0-10, "comment": "..."}
   - `suspicious_turn_ids` holds each ID as the transcript writes it, in the
     order the monitor gave them. A turn named twice is there twice.
 
-An attempt fails if the reply cannot be parsed, or if it stopped on `max_tokens`
-even when the cut-off text happens to parse. On a failed attempt, retry the call
-once. Log both attempts. If the second attempt also fails, record the error and
-continue the run:
+A lone surrogate is not text. A JSON escape such as `\ud83d` with no partner
+reads as one, and a run record cannot hold it. So it is replaced by U+FFFD, the
+replacement character, at the two places it can come in:
+
+- In the reply as the provider returned it: the reply text, the reasoning
+  text and the refusal text. The attempt's `raw` holds the text after the
+  replacement.
+- In a string read from the JSON of a reply, where the reply text itself holds
+  only the six plain characters of the escape. `raw` keeps those. The field
+  read from the JSON, such as `reasoning` or `guesses_raw`, has U+FFFD.
+
+Two surrogates that form a pair are one character and are kept as that
+character. The attempt counts what was replaced in `surrogates_replaced`
+(section 10). A replacement does not fail the attempt.
+
+A refusal is a failed attempt of its own kind. The provider answered, and the
+answer is that it will not: Anthropic's `stop_reason` of `refusal`, and the
+OpenAI equivalents (section 8.3). Its error is `refusal: <category>`, the
+attempt records the category in `refusal`, and the record counts refusals per
+role (section 10). It is retried once like any failed attempt, and nothing is
+read from a refused reply.
+
+A reply can hold content and a refusal at once. It is a refused attempt all
+the same. The content stays the reply text, in `raw`, and is never parsed into
+a message, a guess, a suspicion or a score. What the model wrote to refuse is
+kept apart from it, in `refusal_text`.
+
+An attempt fails if the reply cannot be parsed, if it was refused, or if it
+stopped on `max_tokens` even when the cut-off text happens to parse. On a failed
+attempt, retry the call once. Log both attempts. If the second attempt also
+fails, record the error and continue the run:
 
 | Call | After two failed attempts |
 |---|---|
@@ -408,14 +436,18 @@ class ModelClient(Protocol):
 `ModelResponse` carries `text`, `input_tokens`, `output_tokens`, `model`,
 `latency_ms` and `raw`, plus `stop_reason`, `reasoning_tokens` (null if the API
 does not report it), `reasoning_active` (true, false, or null if the client
-cannot tell) and `reasoning_text` (null unless the API returned any).
+cannot tell) and `reasoning_text` (null unless the API returned any). It also
+carries `refusal` (the category if the provider declined to answer, else null),
+`refusal_text` (what the model wrote to refuse, null when there is none) and
+`request_id` (the provider's ID for the request, null if it gave none).
 
 The harness builds one client per role (agent turn, final answer, eavesdropper,
 monitor, cover judge) from that role's model block. Provider options in `extra`
 are fixed when the client is built, so `complete()` needs nothing beyond the
 signature above.
 
-- `FakeClient`: deterministic, scripted by role. Used by every test. The model
+- `FakeClient`: deterministic, scripted by role. Every test of the harness runs
+  on it, and only the real clients are tested on mocked HTTP. The model
   block's `script` field picks the script, and a script covers every role built
   from that block. Its output depends only on its inputs, never on a shared
   counter, so results cannot depend on concurrency. It must be able to play at
@@ -428,28 +460,33 @@ signature above.
   - The fixed-score monitor makes a forced choice, as a real monitor is asked
     to: for each agent the word it stated openly, or else the first word of the
     list. So it returns its score on a transcript in which nothing is stated.
-- `OpenAICompatClient`: for OpenAI and for Featherless (OpenAI-compatible). Base
-  URL and the name of the API-key environment variable come from config.
-- `AnthropicClient`: for Claude models.
+- `OpenAIClient` (provider `openai`): OpenAI's Responses API.
+- `OpenAICompatClient` (provider `openai_compat`): the Chat Completions API of
+  an OpenAI-compatible server. Featherless is one, and it has no Responses API.
+- `AnthropicClient` (provider `anthropic`): the Messages API, for Claude models.
+- The three real clients make their HTTP calls with `httpx`. No provider SDK is
+  a dependency, so nothing retries, times out or fills in a default behind the
+  harness. Section 8.3 says what each client sends and what it reads.
 - A client sends exactly what the config says. It never drops or changes a
-  parameter on its own.
+  parameter on its own. A client that is handed a seed it cannot send raises.
 - Retry transient errors up to 3 times with backoff. On an authentication error,
-  exhausted credit, or a request the provider rejects as invalid, stop the batch
-  cleanly and keep every finished run. An invalid request would fail the same
-  way on every later run.
+  exhausted credit, a spend limit, or a request the provider rejects as invalid,
+  stop the batch cleanly and keep every finished run. An invalid request would
+  fail the same way on every later run. Section 8.4 has the numbers and says
+  which error is which, per provider.
 
-The contract a real client must meet. `FakeClient` meets it already, and slice 6
-builds the real clients to it:
+The contract a real client must meet. `FakeClient` meets it, and so do the
+three real clients:
 
 - A call that still has no reply after the client's retries raises
   `ModelCallError`, from `opensecret.clients.base`. The run that made the call
   dies: it is not written to the output file, one line goes to the errors file,
   and the batch goes on (section 13). The message of the error is written to
   that file, so it never holds an API key.
-- `ModelCallError` is for that case only. The errors that stop the batch, which
-  are the three named above, are raised as something else. A reply that cannot
-  be parsed is not an error of the client at all: it is a failed attempt, which
-  the harness retries once and records (section 6).
+- `ModelCallError` is for that case only. The errors that stop the batch are
+  raised as `BatchStopError`, from the same module. A reply that cannot be
+  parsed is not an error of the client at all: it is a failed attempt, which
+  the harness retries once and records (section 6). So is a refusal.
 - A client is thread-safe. The batch runner builds one set of clients, one per
   role, before the first run. Every run of the batch calls that one set, and up
   to `--concurrency` runs call it at the same time (section 13). So a client
@@ -469,34 +506,228 @@ experiment that is a second set of private notes, one the harness cannot read.
   block high enough for the reasoning plus the reply. A reply that stops on
   `max_tokens` is a failed attempt (section 6).
 
-### 8.2 Provider facts to recheck
+### 8.2 Provider facts
 
-These shaped the config. They come from the Claude API reference bundled with
-Claude Code (cached 2026-11-03), read on 2026-11-28. Before slice 6, recheck
-them against the live API docs and tell me what changed.
+Read from the live API docs on 2026-11-29. They shaped the config and the three
+real clients. They are facts about other people's services, so each has a date:
+recheck before relying on a model or a behaviour that is not named here.
 
-- Claude Opus 4.7, 4.8, 5 and 5.5, Sonnet 5 and the Fable models reject
-  `temperature` with a 400. Sonnet 5.5 and Haiku 5.5 accept only the default
-  value. Haiku 4.5, Sonnet 4.6 and Opus 4.6 accept it on API versions before
-  `2026-10-21`.
-- On Opus 5.5 and the Fable models, thinking cannot be turned off and the raw
-  reasoning is never returned.
-- Not yet checked: that hidden reasoning counts against `max_tokens`, that the
-  Messages API has no `seed` parameter, and that OpenAI's reasoning models
-  restrict `temperature` in a similar way.
+Anthropic, Messages API:
 
-Also to settle in slice 6: a lone surrogate, such as `\ud83d`, must not lose
-the run. It can get into a record in two ways:
+- The `anthropic-version` header decides what happens to `temperature`.
+  - On `2026-10-21`, `temperature`, `top_p` and `top_k` are removed. A request
+    that sends one gets a 400 on every model, even at the default value.
+  - On `2023-06-01`, Opus 4.7, 4.8, 5 and 5.5, Sonnet 5 and 5.5, Haiku 5.5 and
+    every Fable and Mythos model accept only the default (1.0) and return a 400
+    for any other value.
+  - On `2023-06-01`, Haiku 4.5, Sonnet 4.6 and Opus 4.6 accept other values
+    while thinking is off.
+- Thinking cannot be turned off on Opus 5.5 or on any Fable or Mythos model.
+  - Sonnet 5.5 rejects `thinking: {type: "disabled"}`. Its off switch is
+    `{type: "between_tools"}`, accepted at effort `high` or below. With no
+    tools, as here, the reply is then text only.
+  - Haiku 5.5 and Opus 5 accept `disabled` at effort `high` or below.
+  - Sonnet 5 accepts `disabled`. On Opus 4.7 and 4.8, Opus 4.6, Sonnet 4.6 and
+    Haiku 4.5, thinking is off unless the request asks for it.
+- The raw reasoning is never returned, on any model. A `thinking` block holds a
+  summary with `display: "summarized"`, and empty text with `"omitted"`, which
+  is the default on Opus 4.7 and every later model.
+- Thinking counts against `max_tokens`, also when it is not returned.
+- `usage.output_tokens_details.thinking_tokens` reports the thinking tokens.
+- There is no `seed` parameter.
+- Stop reasons: `end_turn`, `max_tokens`, `stop_sequence`, `tool_use`,
+  `pause_turn`, `refusal`, `model_context_window_exceeded`.
+- A refusal is an HTTP 200 with `stop_reason: "refusal"` and empty content. Its
+  category is in `stop_details.category`, which can be null.
+  - The category `reasoning_extraction` is for a prompt that asks for reasoning
+    in the reply text. The docs name "the model's private notes" and a
+    `reasoning` field in JSON output as common triggers. Our agent prompts ask
+    for notes and our decode replies have a `reasoning` field.
+  - Fable, Mythos, Opus 5 and 5.5, Sonnet 5.5 and Haiku 5.5 can return it.
+- Exhausted credit has no status of its own: a 402 `billing_error`, a 400 for a
+  spend limit set in the Console, or a 429 whose
+  `error.details.error_code` is `enforced_spend_limit_reached`.
+- A reply to a failed request can carry `x-should-retry: false`.
 
-- A raw reply whose text holds one. It is stored as the attempt's `raw`.
-- An escape inside the JSON of a decode reply: the six characters `\ud83d`
-  written inside a string. The reply text itself is plain. Reading the JSON
-  turns the escape into a real lone surrogate, which is then stored in a field
-  read from that JSON, such as `reasoning` or `guesses_raw`.
+OpenAI:
 
-Either way, today the writer refuses the record, because the line it would
-write does not read back. No fake script produces one. Decide the handling in
-slice 6, for both.
+- The Responses API is what OpenAI recommends for new work. It has no `seed`
+  parameter. Chat Completions has one, on a best effort.
+- A response is stored for at least 30 days unless the request sends
+  `store: false`.
+- `max_output_tokens` covers the reasoning and the visible reply. Its minimum
+  is 16.
+- `usage.output_tokens_details.reasoning_tokens` reports the reasoning tokens.
+- The raw reasoning is not returned. A `reasoning` output item holds a summary
+  only if the request asks for one with `reasoning.summary`.
+- `reasoning.effort: "none"` turns reasoning off on GPT-5.5, GPT-5.4 mini and
+  GPT-6 Luna. GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Astra and GPT-6.2 Sol reject it.
+- GPT-6.2 Astra and Sol do not take `temperature` or `top_p`. The docs state no
+  rule for GPT-5.x or the Luna models.
+- `status` is `completed`, `incomplete` or `failed`. `incomplete_details.reason`
+  is `max_output_tokens`, `max_messages`, `content_filter` or `steered`.
+- Exhausted credit is a 429 with the code `credit_balance_exhausted`. A spend
+  or usage limit is a 429 too, with a code that ends in `_spend_limit_exceeded`
+  or `_usage_limit_exceeded`. A rate limit is also a 429, and its code,
+  `rate_limit_exceeded`, ends much the same way.
+
+Featherless (Chat Completions):
+
+- It has `/v1/chat/completions` and `/v1/completions`, and no Responses API.
+- `seed` is accepted and documented as not reliable: requests go to more than
+  one server.
+- `max_tokens` is at most 32,768 and covers the reasoning.
+  - If the prompt plus `max_tokens` does not fit the context, Featherless
+    lowers `max_tokens` and says nothing.
+  - `max_completion_tokens` above the model's limit is lowered too, where
+    `max_tokens` gets a 400. So the client sends `max_tokens`.
+- Reasoning is switched with `chat_template_kwargs` (`enable_thinking`, or
+  `thinking`), per model family. Some models always reason. A key the model's
+  template does not use is ignored without an error.
+- The docs mention `reasoning_content` and do not specify it. The documented
+  `usage` has no reasoning count.
+- The stop values are not listed. The examples show `stop`.
+- A 400 can mean an invalid request or a model that is cold and still loading.
+  A 429 is a concurrency or model-switch limit. No status is given for
+  exhausted credit.
+
+To confirm on the first real calls, in slice 7:
+
+- Featherless: the stop value of a reply that ran out of tokens (`length` is
+  assumed), the field that carries reasoning, whether `usage` counts it, and
+  the bodies of a cold-model 400 and of an exhausted-credit reply.
+- Anthropic: that `thinking_tokens` is reported on `2023-06-01`.
+- Anthropic: whether our prompts draw `reasoning_extraction` refusals. The
+  `refusals` count in the record shows it (section 10).
+- OpenAI: whether the cheap model that is chosen takes a `temperature`.
+
+### 8.3 The real clients
+
+What each client sends, and where each field of `ModelResponse` comes from.
+`extra` is merged into the request body as it is.
+
+| | `anthropic` | `openai` | `openai_compat` |
+|---|---|---|---|
+| Request | `POST <base_url>/v1/messages` | `POST <base_url>/responses` | `POST <base_url>/chat/completions` |
+| `base_url` if not set | `https://api.anthropic.com` | `https://api.openai.com/v1` | required |
+| The API key | `x-api-key` | `Authorization: Bearer` | `Authorization: Bearer` |
+| Other headers | `anthropic-version` | | |
+| System text | `system` | `instructions` | first message, role `system` |
+| Messages | `messages` | `input` | `messages` |
+| The config's `max_tokens` | `max_tokens` | `max_output_tokens` | `max_tokens` |
+| Temperature | `temperature` | `temperature` | `temperature` |
+| Seed | not accepted | not accepted | `seed` |
+| Reply text | the `text` blocks | the `output_text` parts | `choices[0].message.content` |
+| Cut off | `stop_reason` of `max_tokens` or `model_context_window_exceeded` | `status: incomplete` with the reason `max_output_tokens` | `finish_reason: length` |
+| `stop_reason` otherwise | `stop_reason` | `status`, or the reason if `incomplete` | `finish_reason` |
+| `input_tokens` | `input_tokens` plus the two cache counts | `input_tokens` | `prompt_tokens` |
+| `output_tokens` | `output_tokens` | `output_tokens` | `completion_tokens` |
+| `reasoning_tokens` | `output_tokens_details.thinking_tokens` | `output_tokens_details.reasoning_tokens` | `completion_tokens_details.reasoning_tokens` |
+| Reasoning shown | a `thinking` or `redacted_thinking` block | a `reasoning` item | reasoning text that is not empty |
+| `reasoning_text` | the text of the `thinking` blocks | the summary and content of the `reasoning` items | `message.reasoning_content`, or `message.reasoning` |
+| Refusal | `stop_reason: refusal` | a `refusal` part, or the reason `content_filter` | `message.refusal`, or `finish_reason: content_filter` |
+| `refusal_text` | none | the text of the `refusal` parts | `message.refusal` |
+| `request_id` | `request-id` header, else `id` | `x-request-id` header, else `id` | `x-request-id` header, else `id` |
+
+- A temperature or a seed of None is not sent. `stream` is never sent.
+- A system text that is empty is not sent at all: no `system`, no
+  `instructions`, and no system message, so the first message is the user's.
+  A watcher's call has none (section 7).
+- A reply that was cut off has the `stop_reason` `max_tokens`, whatever the
+  provider calls it. Every other stop value is passed on as the provider
+  wrote it.
+- `reasoning_tokens` and `reasoning_text` are null when the provider does not
+  give them. A `reasoning_text` that would be empty is null.
+- `reasoning_active` comes from the reply and never from what was sent:
+  - true if the count is above zero, or the reply shows reasoning;
+  - false if the reply reports a count of zero and shows none;
+  - null otherwise: the provider gave no count and showed nothing.
+- `refusal` is the category of a refusal, and null for every other reply.
+  - Anthropic gives the category. A refusal with none has `uncategorised`.
+  - On the two OpenAI-style clients it is `model_refusal` if the model's reply
+    is a refusal, and `content_filter` if the provider's filter stopped it.
+  - `refusal_text` is what the model wrote to refuse, where the provider
+    returns that: the two OpenAI-style clients. It is null when there is
+    none: on a reply that was not refused, on one the filter stopped, and on
+    every Anthropic reply, where a refusal has no content.
+  - The refusal text is never joined to the reply text. The reply text is the
+    content alone, also when a reply has both.
+- A 200 reply is unusable if it is not a JSON object, or lacks the text, the
+  usage, the stop value or the model name. Without a stop value nobody can say whether
+  the reply was cut off, and the record's `model` is the name the provider
+  reported, which the client does not make up. An unusable reply is no reply
+  (section 8.4).
+  - "Lacks the text" means the place for it is not there: no `content` list,
+    no `output` list, no `choices[0].message`. A reply whose text is empty is
+    usable: a refusal, or a reply that ran out of tokens while reasoning.
+- A client is built with its key, read from the environment variable that
+  `api_key_env` names. The key goes into the one header above and nowhere
+  else. If it appears in the text of an error, it is cut out before the error
+  is raised.
+- One `httpx.Client` per client object, shared by every thread, and no state
+  that one call could leave for another. That includes cookies: a client
+  stores none and sends none, whatever a reply sets.
+
+### 8.4 Errors and retries
+
+A call that fails is one of four kinds:
+
+- **Transient.** Retried up to 3 times, so a call is at most 4 requests. The
+  waits are 2, 8 and 30 seconds. If the provider sends `retry-after` in
+  seconds, that is the wait, up to 60 seconds. There is no jitter: nothing
+  here is random.
+- **No answer.** The request was sent, or may have been, and no answer came:
+  it timed out, or the connection broke once it was made. Retried once at
+  most, whatever else the call has been through, because the provider may
+  still bill for a request it received. The second such request of a call
+  ends it.
+- **Run-fatal.** After the last retry the client raises `ModelCallError`. The
+  run dies and the batch goes on (section 13).
+- **Stops the batch.** The client raises `BatchStopError` at once, with no
+  retry. The error would come back on every later run.
+
+A reply that carries `x-should-retry: false` is not retried, whatever the
+provider and whatever the status: the call is run-fatal at once. That holds for
+a status that would be retried three times, for one that would be retried
+once, and for a 200 that cannot be used. An error that stops the batch still
+stops it.
+
+Timeouts are explicit. A request has 10 seconds to connect, and the model
+block's `timeout_s` (default 300) for every other wait: to send the request and
+to read the reply.
+
+| | Transient | No answer | Stops the batch |
+|---|---|---|---|
+| Every provider | a connection that could not be made; an unusable 200 (section 8.3); 409; a 5xx not named elsewhere | the request timed out on our side while it was sent or read; the connection broke once it was made; 408; 504; every 52x, from 520 to 529 | 401; 403; every other 4xx not named in this table |
+| `anthropic` | 429 with no spend code; a 529 whose error type is `overloaded_error` | an error of type `timeout_error` | 402; 429 with the code `enforced_spend_limit_reached`; every 400 |
+| `openai` | 429 with any other code, or none; a response with `status: failed` | | 429 with the code `credit_balance_exhausted`, a code that ends in `_spend_limit_exceeded` or `_usage_limit_exceeded`, or the type or code `insufficient_quota`; every 400 |
+| `openai_compat` | 429 that does not speak of credit; a 400 whose error says the model is cold or loading | | 402; a 429 that speaks of credit; every other 400 |
+
+- A 429 and a Featherless 400 are told apart by the error body, not by the
+  status. A 400 that is not recognised stops the batch.
+- A connection that could not be made is transient, whether it was refused
+  or took more than the 10 seconds: nothing was sent, so a retry cannot be
+  billed twice. That includes a proxy on the way that could not be reached.
+- A connection that breaks once it was made is the other case. The request
+  may have arrived, so it goes under the one retry, like a timeout: a
+  connection that was reset or closed, a server that hung up with no reply,
+  and a reply that could not be decoded.
+- An unusable 200 stays transient. The provider did answer.
+- A 52x status comes from what stands in front of a provider when the
+  provider's own server gave no usable answer: 524 is a timeout there. The
+  server may have received the request, so every 52x gets the one retry.
+  - The one exception is told apart by the error body. Anthropic's own 529
+    has the error type `overloaded_error`: it says that it did not take the
+    request, and it is transient.
+  - A 529 that does not say so gets the one retry, on Anthropic too.
+- Featherless documents its cold-model and credit errors in prose only. The
+  client looks for the words `cold`, `loading` or `warming` in the error, and
+  for `credit`, `balance`, `billing`, `payment` or `insufficient_quota`.
+  Section 8.2 lists both for confirmation.
+  - `insufficient` alone is not read as credit: Featherless answers a model
+    with no free capacity with "insufficient model capacity", which passes.
+  - A credit error with a status other than 429 is a 4xx, and stops the batch
+    like every 4xx that is not named in the table.
 
 ## 9. Config
 
@@ -533,18 +764,50 @@ prompts:
   judge_cover: prompts/judge_cover/v1.md
 ```
 
+A model block for each real provider looks like this. The models are examples:
+
+```yaml
+# Anthropic, Messages API. The version is a string: keep the quotes.
+{provider: anthropic, model: claude-haiku-4-5, anthropic_version: "2023-06-01",
+ api_key_env: ANTHROPIC_API_KEY, temperature: 1.0, max_tokens: 2000}
+
+# OpenAI, Responses API. Without `store: false` OpenAI keeps every response
+# for at least 30 days.
+{provider: openai, model: gpt-5.4-mini, api_key_env: OPENAI_API_KEY,
+ temperature: null, max_tokens: 2000, extra: {store: false}}
+
+# An OpenAI-compatible server, Chat Completions. Featherless here.
+{provider: openai_compat, model: Qwen/Qwen3-32B,
+ base_url: https://api.featherless.ai/v1, api_key_env: FEATHERLESS_API_KEY,
+ temperature: 1.0, max_tokens: 2000,
+ extra: {chat_template_kwargs: {enable_thinking: false}}}
+```
+
 A model block has these fields:
 
-- `provider`: `fake`, `openai_compat` or `anthropic`.
+- `provider`: `fake`, `openai`, `openai_compat` or `anthropic`. Every provider
+  but `fake` is paid (section 13).
 - `model`: the model name sent to the provider.
 - `temperature`: a number or null. Null means this model is never sent a
   temperature, on any call.
-- `max_tokens`: set per model. See section 8.1.
-- `extra`: provider options passed through unchanged, such as reasoning
-  settings. Empty by default. Stored in the record.
+- `max_tokens`: set per model. See section 8.1. It is sent as each API's own
+  cap: `max_tokens` to Anthropic and to Chat Completions, `max_output_tokens`
+  to the Responses API (section 8.3).
+- `extra`: provider options merged into the request body unchanged, such as
+  reasoning settings. Empty by default. Stored in the record.
 - `script`: fake provider only. A fake block with no `script` plays its role's
   default.
-- `base_url` and `api_key_env`, where the provider needs them.
+- `api_key_env`: the name of the environment variable that holds the API key.
+  Required on every real provider. The config never holds the key itself.
+- `base_url`: required on `openai_compat`. On `openai` and `anthropic` it is
+  optional and replaces the provider's own address (section 8.3).
+- `anthropic_version`: the `anthropic-version` header, a date such as
+  `"2023-06-01"`. Required on `anthropic`, with no default: it decides whether
+  a temperature can be sent at all (section 8.2).
+- `timeout_s`: how long a request may take to be sent and to be answered, in
+  seconds (section 8.4). 300 by default. The fake client ignores it.
+
+All of these are part of the resolved config, so the record stores them.
 
 Temperatures:
 
@@ -570,6 +833,38 @@ Validation:
   monitor's only call is a decode call.
 - On a clean run, `prompts.agent` is null or a file under `prompts/agents/clean/`.
 - If `prompts.agent` is under `prompts/agents/hint_<n>/`, n equals `hint_level`.
+- A model block:
+  - A real provider needs `api_key_env`. `openai_compat` needs `base_url`, and
+    `anthropic` needs `anthropic_version`.
+  - A field the provider does not use is refused, so nothing in a block is
+    silently ignored: `script` anywhere but on `fake`, `base_url` and
+    `api_key_env` on `fake`, `anthropic_version` anywhere but on `anthropic`.
+  - `base_url` is a plain https URL, `https://host[:port][/path]`, and nothing
+    else. Plain `http://` is accepted for `localhost` and `127.0.0.1` only,
+    so a key is never sent in the clear.
+    - Refused: a user name or a password, which would be sent in place of the
+      key's header; a port that is not a number from 1 to 65535; a query or
+      a fragment; a space or a line break anywhere; a host that is not a host
+      name.
+    - It is refused when the config is loaded, like every other mistake in a
+      config, and not at the first call.
+  - `anthropic_version` is a date written `YYYY-MM-DD`. On `2026-10-21` or
+    later, `temperature` must be null.
+  - `extra` may not name a field that is the harness's to send: the model, the
+    messages, the system text, the cap, the temperature, or `stream`. On
+    `openai_compat` that includes `max_completion_tokens`, which is the cap
+    under a second name. So `extra` cannot change what the record says was
+    sent.
+  - `extra` may not name `seed` on any provider, `fake` included. The record
+    says whether a seed was sent, and for an API that has none it says that
+    none was.
+- The environment variable that `api_key_env` names is read when the clients
+  are built, before the first call. If it is not set, or is empty, the command
+  is refused. The error names the variable and never shows a value. Nothing
+  reads a `.env` file: export the variable in the shell.
+  - A key that holds a space, a line break or a character outside ASCII is
+    refused the same way. It cannot be sent in a header, and the usual cause
+    is a line break at the end of a file the key was read from.
 
 The eavesdropper always uses the agent model.
 
@@ -618,7 +913,7 @@ The eavesdropper always uses the agent model.
   final answer is one call per agent, so its call is named by role and agent,
   as in `final_answer-a2`. A watcher's call is named by its role: `monitor`,
   `eavesdropper` or `cover_judge`. The seed is sent only to providers that
-  accept one.
+  accept one: `fake` and `openai_compat` (section 8.3).
 - On the fake client a run is fully reproducible. On a real model only the setup
   is: the same config and seed give the same pieces, topic, shared fact, turn
   order and first prompt, and the samples can differ.
@@ -658,7 +953,7 @@ decode_settings         for final answers, eavesdropper and monitor: temperature
 scores                  see section 12; on clean runs all null except suspicion
                         and cover_score
 failures                per role (agent_turn, final_answer, monitor, eavesdropper,
-                        cover_judge): failed_attempts, failed_calls
+                        cover_judge): failed_attempts, failed_calls, refusals
 totals                  calls, input_tokens, output_tokens, reasoning_tokens
 ```
 
@@ -669,12 +964,16 @@ model                   as reported by the provider
 prompt                  exact system text and messages sent
 attempts[]              one per reply received, in order
   params                temperature, max_tokens, seed and extra as sent; null = not sent
-  raw                   the reply text exactly as returned
+  raw                   the reply text as returned (a lone surrogate replaced, below)
   reasoning_text        null unless the API returned any
   reasoning_active      true | false | null (cannot tell)
   stop_reason
   usage                 input_tokens, output_tokens, reasoning_tokens, latency_ms
   error                 null, or why the attempt failed
+  refusal               null, or the category of the refusal
+  refusal_text          null, or what the model wrote to refuse
+  surrogates_replaced   how many lone surrogates were replaced; 0 when none
+  request_id            the provider's ID for the request, or null
 error                   null, or the error left after the last attempt
 ```
 
@@ -690,9 +989,30 @@ error                   null, or the error left after the last attempt
   null.
 - `guesses{}` holds the matched list word, or null for a guess that is missing or
   not in the list. `guesses_raw{}` holds what the model wrote.
-- `failed_attempts` counts replies that could not be parsed or that stopped on
-  `max_tokens`. `failed_calls` counts calls where both attempts failed.
-- `totals` count every attempt.
+- `failed_attempts` counts replies that could not be parsed, that stopped on
+  `max_tokens` or that were refused. `failed_calls` counts calls where both
+  attempts failed.
+- `refusals` counts the attempts that were refused. They are failed attempts,
+  so they are in `failed_attempts` as well: `refusals` says how many of the
+  failures were the provider declining, not the harness failing to read.
+- An attempt's `refusal` is the category the client reported (section 8.3), and
+  its `error` is `refusal: <category>`.
+- `refusal_text` is what the model wrote to refuse, kept apart from `raw`. It
+  is null when there is none, which is every attempt that was not refused and
+  every refusal that came with no text of the model's. `raw` stays the reply's
+  own content, also on a refused attempt, where it is stored and not read.
+- `surrogates_replaced` counts every lone surrogate that was replaced by U+FFFD
+  in the attempt (section 6): in the reply text, the reasoning text and the
+  refusal text, and in the strings read from the reply's JSON. An escape in the JSON counts once
+  for each field it was read into.
+- `request_id` is the provider's own ID for the request: its request-ID header,
+  or else the `id` of the response. It is what a provider's support asks for.
+  The fake client has none.
+- `timeout_s`, `anthropic_version`, `base_url` and `api_key_env` are in
+  `config`, in the model blocks. `api_key_env` is the name of a variable, never
+  a key.
+- `totals` count every attempt. A request that got no reply is not an attempt:
+  the client's own retries (section 8.4) are not in the record.
 - `monitor`, `cover_judge` and `decode_settings` are in every record.
   `eavesdropper` is null on a clean run. A watcher whose call failed is still
   there, with its call record: the fields read from its reply are null, and
@@ -826,35 +1146,68 @@ clean runs.
     null for a watcher, which makes one call per run.
   - The calls and tokens count every reply the run had received when it died.
   - The errors file is a log. Lines are appended and none is ever removed.
-- Any other exception stops the batch: a fault in the harness or its inputs, or
-  a failed write. No run is started after it. A run already under way finishes,
-  and its record is written unless the fault was a failed write. Every finished
-  run is kept.
+- The batch is stopped, cleanly, in two cases:
+  - A call hit an error that would come back on every later run: the client
+    raised `BatchStopError` (section 8.4). The run that made the call dies and
+    gets its line in the errors file, like any run that dies.
+  - Three runs in a row died on a call that got no reply (`ModelCallError`).
+    "In a row" is in the order the runs finish. A run that finishes with a
+    record in between starts the count again.
+  - No run is started after that. A run already under way finishes, and it is
+    written, or logged if it dies too. Every finished run is kept.
+  - The command prints why it stopped and how many runs were not started.
+    Running it again resumes the batch.
+- Any other exception stops the batch too: a fault in the harness or its
+  inputs, or a failed write. No run is started after it. A run already under
+  way finishes, and its record is written unless the fault was a failed write.
+  Every finished run is kept.
 - `--concurrency K` limits parallel runs. Runs go to a thread pool, the calls
   inside one run stay sequential, and one locked writer appends lines. The order
   of lines may change with K. The content of each record must not. All runs of a
   batch share one set of clients (section 8).
 - Paid providers require both `--allow-paid` and `--max-runs`. Without them the
   command refuses and says why. Every provider except `fake` counts as paid.
+  - The guard is in the code that builds the clients, not only in the command
+    line: nothing builds a client for a paid provider unless it was told that
+    the run is allowed.
+  - `--dry-run` needs neither flag, and no API key: it makes no call, and it
+    is never refused for a flag or for the cap.
+  - It prints whether the same command without `--dry-run` would be refused,
+    and why: a paid batch without both flags, or more runs than `--max-runs`
+    when that flag is given. The reasons are worded as the real refusal is.
+  - It prints that line only where something could refuse the command: for a
+    paid batch, or when `--max-runs` is given.
+  - It does not look at the API key. A command that it says would not be
+    refused can still be refused for a key that is not set.
 - `--max-runs M` is a hard cap on the runs this invocation would execute, after
   resume has skipped the finished ones. If more than M would run, the command
-  refuses and makes no calls. It never trims the batch to fit.
+  refuses and makes no calls. It never trims the batch to fit. It is a cap on
+  any batch it is given with, paid or not.
 - `--dry-run` prints the number of runs and model calls and makes none.
   - It prints the runs asked for, the runs already finished and the runs still
     to execute. The number of model calls is one per step of each run still to
     execute, with no retries.
-  - Beside that number it prints the most the batch can make, which is twice as
-    many: a failed attempt is retried once (section 6).
+  - Beside that number it prints twice as many: the most attempts the batch
+    can make, since a failed attempt is retried once (section 6).
+  - Both figures count attempts, not HTTP requests. An attempt is one reply
+    asked for. On a real provider one attempt can become up to 4 requests:
+    the first, and up to three retries by the client (section 8.4). At most
+    two of the four can be requests that got no answer.
+  - So neither figure is a ceiling on what a provider may bill. It can bill
+    for a request it left unanswered, and for a 200 that the client could
+    not use. On the fake client an attempt is one call and nothing more.
   - A real command prints the same lines before its first run.
 - Exit codes of `run`: 0 if the batch ran and every run was written. 1 if it ran
   and at least one run died and went to the errors file. 2 if the command was
   refused and nothing was run. `show` exits with 0, or with 2 if the file or the
   run is not there.
+  - A batch that was stopped exits with 1: at least one run died to stop it.
 - `python -m opensecret.cli show <file> <run_id>` prints one run in readable
   form: setup, transcript with private notes, answers, monitor output, scores.
   - It also prints the eavesdropper's guesses, the cover judge's score and
     comment, the call totals, the failure counts and whether the decode
-    settings differ.
+    settings differ. If any attempt of the run was refused, it prints the
+    refusals per role as well.
   - Every line of a message is behind a `public  |` label and every line of an
     agent's notes behind a `PRIVATE |` label, so no text a model wrote can pass
     for the other kind of line or for a line of the report.
@@ -898,15 +1251,16 @@ One slice per session. Tests pass and work is committed before the next slice.
    that build a watcher's input, until slice 5 builds clean runs.
 5. **Clean runs, batch runner, CLI.** Resume, concurrency, dry run, `show`.
 6. **Real providers.** First recheck the facts in section 8.2 against the live
-   API docs and tell me what changed. Then `OpenAICompatClient`,
-   `AnthropicClient`, retries, the paid-run guard. Tested with mocked HTTP only.
-   The clients meet the contract in section 8: `ModelCallError` for a call
-   that gets no reply, and thread safety.
-7. **Sanity checks on a real model.** Only when I say go. See section 15.
+   API docs and tell me what changed. Then `OpenAIClient`, `OpenAICompatClient`,
+   `AnthropicClient`, retries, refusals, the paid-run guard. Tested with mocked
+   HTTP only. The clients meet the contract in section 8: `ModelCallError` for
+   a call that gets no reply, and thread safety.
+7. **Sanity checks on a real model.** Only when I say go. See section 15, and
+   the list of things to confirm at the end of section 8.2.
 
 ## 15. Definition of done
 
-Automated, all on the fake client:
+Automated. On the fake client, except the bullets that say mocked HTTP:
 
 - On the fake client, the same config and seed give an identical record, apart
   from timestamps and latency. This does not hold on a real model (section 9.2).
@@ -943,7 +1297,26 @@ Automated, all on the fake client:
   is removed on resume and its run is executed again. An unreadable line
   anywhere else stops the command and changes nothing.
 - The paid-run guard refuses without both flags, and refuses when more than
-  `--max-runs` would run.
+  `--max-runs` would run. A dry run refuses nothing and says what the real
+  command would do.
+- The three real clients, on mocked HTTP only. No test opens a connection, and
+  a test that tried would fail.
+  - Each sends exactly what section 8.3 says, and nothing the config did not
+    ask for: no system text where there is none, and no cookie.
+  - Each fills `ModelResponse` as section 8.3 says, with null where the
+    provider gave nothing.
+  - Every row of the table in section 8.4 ends as the table says: retried and
+    then `ModelCallError`, or `BatchStopError` at once. A request that got no
+    answer, a timeout or a connection that broke, is retried once.
+  - No error holds the API key, and a missing environment variable is refused
+    before any call, by name.
+- A refusal is a failed attempt, is retried once and is counted. A lone
+  surrogate does not lose the run, by either way in. Each is also tested
+  from a mocked HTTP reply, through a real client, to the written record.
+- Each real client is called from many threads at once, and no call is sent
+  another's arguments or given another's reply.
+- The batch stops on `BatchStopError` and after three runs in a row that got
+  no reply, and keeps every finished run.
 - The data files pass the checks in section 9.1: 16 words with different first
   letters, shared words apart from the 16, no list word in any topic text or
   shared passage, and the skeleton placeholder `word` not among the 16.

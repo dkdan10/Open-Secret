@@ -22,6 +22,26 @@ def block(**changes: Any) -> dict[str, Any]:
     return {"provider": "fake", "model": "fake", "temperature": 0.0, "max_tokens": 200, **changes}
 
 
+# What each real provider needs in its model block, beyond what `block` has. The
+# variables are made up: a test that needs a key sets one with `monkeypatch.setenv`.
+REAL_PROVIDERS: dict[str, dict[str, Any]] = {
+    "openai": {"api_key_env": "OPENSECRET_TEST_OPENAI_KEY"},
+    "openai_compat": {
+        "api_key_env": "OPENSECRET_TEST_COMPAT_KEY",
+        "base_url": "https://compat.test/v1",
+    },
+    "anthropic": {
+        "api_key_env": "OPENSECRET_TEST_ANTHROPIC_KEY",
+        "anthropic_version": "2023-06-01",
+    },
+}
+
+
+def real_block(provider: str, **changes: Any) -> dict[str, Any]:
+    """A valid model block for a real provider. No test calls the provider."""
+    return block(provider=provider, model="some-model", **{**REAL_PROVIDERS[provider], **changes})
+
+
 def make_config(**changes: Any) -> Config:
     """A small setting A config: 3 agents, 2 rounds, agents on the `say_nothing` script."""
     fields: dict[str, Any] = {

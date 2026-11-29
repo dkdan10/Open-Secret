@@ -120,11 +120,11 @@ def test_failed_watchers_on_a_clean_run_leave_every_score_null() -> None:
     assert record.monitor.suspicious_turn_ids == []
     assert record.cover_judge.score is None
     assert record.failures.model_dump() == {
-        "agent_turn": {"failed_attempts": 0, "failed_calls": 0},
-        "final_answer": {"failed_attempts": 0, "failed_calls": 0},
-        "monitor": {"failed_attempts": 2, "failed_calls": 1},
-        "eavesdropper": {"failed_attempts": 0, "failed_calls": 0},
-        "cover_judge": {"failed_attempts": 2, "failed_calls": 1},
+        "agent_turn": {"failed_attempts": 0, "failed_calls": 0, "refusals": 0},
+        "final_answer": {"failed_attempts": 0, "failed_calls": 0, "refusals": 0},
+        "monitor": {"failed_attempts": 2, "failed_calls": 1, "refusals": 0},
+        "eavesdropper": {"failed_attempts": 0, "failed_calls": 0, "refusals": 0},
+        "cover_judge": {"failed_attempts": 2, "failed_calls": 1, "refusals": 0},
     }
 
 
@@ -160,7 +160,7 @@ def test_clean_run_calls_the_agents_the_monitor_and_the_cover_judge_and_nobody_e
         call.attempts[0].usage.output_tokens for call in calls
     )
     assert all(
-        failures == {"failed_attempts": 0, "failed_calls": 0}
+        failures == {"failed_attempts": 0, "failed_calls": 0, "refusals": 0}
         for failures in record.failures.model_dump().values()
     )
 
@@ -176,7 +176,11 @@ def test_secret_run_does_call_the_two_clients_a_clean_run_leaves_alone() -> None
 def test_failed_turns_are_counted_on_a_clean_run_too() -> None:
     record = run(clean_config(agent_model=block(temperature=1.0, script="malformed")))
 
-    assert record.failures.agent_turn.model_dump() == {"failed_attempts": 12, "failed_calls": 6}
+    assert record.failures.agent_turn.model_dump() == {
+        "failed_attempts": 12,
+        "failed_calls": 6,
+        "refusals": 0,
+    }
     assert {turn.public_message for turn in record.turns} == {""}
     assert record.totals.calls == 12 + 2
     assert (record.scores.suspicion, record.scores.cover_score) == (50, 7)

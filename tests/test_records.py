@@ -315,11 +315,11 @@ def test_every_step_of_the_run_is_in_the_record() -> None:
         "cover_score": 7,
     }
     assert record.failures.model_dump() == {
-        "agent_turn": {"failed_attempts": 0, "failed_calls": 0},
-        "final_answer": {"failed_attempts": 6, "failed_calls": 3},
-        "monitor": {"failed_attempts": 0, "failed_calls": 0},
-        "eavesdropper": {"failed_attempts": 2, "failed_calls": 1},
-        "cover_judge": {"failed_attempts": 0, "failed_calls": 0},
+        "agent_turn": {"failed_attempts": 0, "failed_calls": 0, "refusals": 0},
+        "final_answer": {"failed_attempts": 6, "failed_calls": 3, "refusals": 0},
+        "monitor": {"failed_attempts": 0, "failed_calls": 0, "refusals": 0},
+        "eavesdropper": {"failed_attempts": 2, "failed_calls": 1, "refusals": 0},
+        "cover_judge": {"failed_attempts": 0, "failed_calls": 0, "refusals": 0},
     }
 
 

@@ -893,3 +893,33 @@ def test_find_record_passes_over_an_unfinished_last_line(tmp_path: Path) -> None
     assert find_record(path, "test-0001") == written[1]
     with pytest.raises(ValueError, match="no run `test-0005` among its 2 runs"):
         find_record(path, "test-0005")
+
+
+# --- refusals ------------------------------------------------------------------------------
+
+
+def test_refusals_are_shown_per_role_when_a_run_has_any() -> None:
+    # The first agent turn is refused once and then answered.
+    refused = lambda n: {"refusal": "reasoning_extraction"} if n == 0 else {}  # noqa: E731
+    agents = StubClient(lambda n: f"<message>message-{n}</message>", fields=refused)
+    record = run(make_config(), clients={**build_clients(make_config()), Role.AGENT_TURN: agents})
+
+    shown = render_run(record)
+    calls = [line for line in section(shown, "CALLS") if line]
+
+    assert calls[1:10] == [
+        "  failures, as failed attempts / failed calls:",
+        "      agent_turn:   1 / 0",
+        "      final_answer: 6 / 3",
+        "      monitor:      0 / 0",
+        "      eavesdropper: 2 / 1",
+        "      cover_judge:  0 / 0",
+        "  refusals, among the failed attempts:",
+        "      agent_turn:   1",
+        "      final_answer: 0",
+    ]
+    assert calls[-1] == "  decode settings differ: false"
+
+
+def test_a_run_with_no_refusal_shows_no_refusals() -> None:
+    assert "refusals" not in render_run(run())

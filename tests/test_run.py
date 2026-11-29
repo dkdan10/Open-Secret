@@ -16,9 +16,11 @@ from helpers import (
     count_calls,
     make_config,
     numbered,
+    real_block,
     run,
     sent_text,
 )
+from opensecret import run as run_module
 from opensecret.clients import Role, build_clients
 from opensecret.config import Config
 from opensecret.data import DataError
@@ -487,16 +489,17 @@ def test_model_with_no_temperature_is_sent_none() -> None:
 def test_seed_is_sent_only_to_a_provider_that_accepts_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Which real providers accept a seed is settled in slice 6. This pins the gate.
+    # This pins the gate. `test_seed_providers_are_the_ones_whose_api_accepts_a_seed`
+    # pins which providers are behind it.
     monkeypatch.setattr("opensecret.run.SEED_PROVIDERS", frozenset({"openai_compat"}))
 
     def seeds(provider: str) -> tuple[list[int | None], list[int | None]]:
-        model = block(provider=provider, model="some-model")
+        model = block() if provider == "fake" else real_block(provider)
         config = make_config(
             agent_model={**model, "temperature": 1.0}, monitor_model=model, judge_model=model
         )
         stub = StubClient(lambda n: GARBAGE if n == 0 else numbered(n))
-        # No client can be built for a real provider yet, so every role gets the stub.
+        # No test builds the client of a real provider, so every role gets the stub.
         record = run(config, clients={role: stub for role in Role})
         recorded = [attempt.params.seed for call in all_calls(record) for attempt in call.attempts]
         # Six turns and one retry. Then three final answers and the three watchers,
@@ -510,6 +513,11 @@ def test_seed_is_sent_only_to_a_provider_that_accepts_one(
 
     for provider in ("anthropic", "fake"):
         assert seeds(provider) == ([None] * 19, [None] * 19)
+
+
+def test_seed_providers_are_the_ones_whose_api_accepts_a_seed() -> None:
+    # The Messages API and the Responses API have no seed parameter (section 8.3).
+    assert run_module.SEED_PROVIDERS == {"fake", "openai_compat"}
 
 
 def test_reasoning_and_latency_reported_by_the_client_are_recorded() -> None:

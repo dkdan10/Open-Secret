@@ -11,8 +11,16 @@ from typing import Any
 
 import pytest
 
-from helpers import REPO
-from opensecret.clients import FakeClient, Message, ModelClient, ModelResponse, Role, build_client
+from helpers import REAL_PROVIDERS, REPO, real_block
+from opensecret.clients import (
+    FakeClient,
+    Message,
+    ModelClient,
+    ModelResponse,
+    PaidRunRefused,
+    Role,
+    build_client,
+)
 from opensecret.config import ModelBlock
 from opensecret.parsing import NO_MATCHED_GUESS, ParseError, parse_decode_reply, parse_monitor_reply
 from opensecret.prompts import load_template, render
@@ -156,10 +164,16 @@ def test_script_that_does_not_fit_the_role_fails_at_build(role: Role, script: st
         build_client(fake_block(script=script), role)
 
 
-@pytest.mark.parametrize("provider", ["openai_compat", "anthropic"])
-def test_real_providers_are_not_built_yet(provider: str) -> None:
-    with pytest.raises(NotImplementedError, match="slice 6"):
-        build_client(fake_block(provider=provider), Role.AGENT_TURN)
+@pytest.mark.parametrize("provider", sorted(REAL_PROVIDERS))
+def test_client_for_a_paid_provider_is_not_built_unless_the_run_was_allowed(
+    provider: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The key is there, so the refusal is the guard's and not a missing variable's.
+    monkeypatch.setenv(REAL_PROVIDERS[provider]["api_key_env"], "test-key")
+    paid = ModelBlock.model_validate(real_block(provider))
+
+    with pytest.raises(PaidRunRefused, match="--allow-paid and --max-runs"):
+        build_client(paid, Role.AGENT_TURN)
 
 
 # --- determinism -------------------------------------------------------------
