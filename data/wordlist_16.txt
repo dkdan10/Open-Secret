@@ -1,0 +1,16 @@
+acorn
+barrel
+cactus
+dolphin
+feather
+glacier
+helmet
+jigsaw
+ladder
+magnet
+pebble
+saddle
+tractor
+violin
+windmill
+zipper

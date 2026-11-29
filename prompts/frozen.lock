@@ -1,0 +1,2 @@
+# The body hash of every frozen prompt file, one per line: <sha256>  <path>
+# A frozen file is never edited. A new wording is a new version file.

@@ -165,17 +165,12 @@ class _UniqueKeyLoader(yaml.SafeLoader):
 def load_config(path: str | Path) -> Config:
     """Read and validate a YAML run config.
 
-    This checks the config itself. It does not open the files the config names.
-    A repeated key anywhere in the file is an error.
+    This checks the config itself. It does not open the files the config names:
+    `opensecret.data.load_data` reads and checks those at the start of each run,
+    before any model call. A repeated key anywhere in the file is an error.
     """
     with Path(path).open(encoding="utf-8") as stream:
         data = yaml.load(stream, Loader=_UniqueKeyLoader)  # a SafeLoader subclass
     if not isinstance(data, dict):
         raise ValueError(f"{path}: a config must be a YAML mapping, got {type(data).__name__}")
-    config = Config.model_validate(data)
-    # TODO(slice 2): the word list, cover topics and shared-fact files are not
-    # opened or checked yet. Slice 2 loads them and adds the SPEC.md section 9.1
-    # checks (16 words with different first letters, no shared word among the 16,
-    # no list word or shared word in any topic text). Run those checks from here,
-    # or from run setup, so a bad file fails before any model call.
-    return config
+    return Config.model_validate(data)
