@@ -234,7 +234,7 @@ def test_clean_record_lists_the_four_templates_it_used_with_their_body_hashes() 
     ]
     for ref in record.prompts:
         assert ref.sha256 == load_template(ref.path, REPO).sha256
-    assert record.prompt_status == "draft"
+    assert record.prompt_status == "frozen"
 
 
 def test_clean_run_does_not_read_the_templates_it_has_no_step_for() -> None:

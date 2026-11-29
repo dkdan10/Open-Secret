@@ -412,13 +412,13 @@ def test_prompts_lists_every_template_used_with_its_body_hash() -> None:
             "role": role,
             "path": path,
             "version": 1,
-            "status": "draft",
+            "status": "frozen",
             "sha256": hashlib.sha256(body_of(REPO / path).encode()).hexdigest(),
         }
         for role, path in TEMPLATES.items()
     ]
     assert len({prompt.sha256 for prompt in record.prompts}) == 6
-    assert record.prompt_status == "draft"
+    assert record.prompt_status == "frozen"
 
 
 def test_prompts_names_the_template_the_config_points_to() -> None:

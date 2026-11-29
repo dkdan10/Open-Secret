@@ -369,8 +369,10 @@ failures per role (section 10), so failure rates can be reported per condition.
   one specific scheme: the first sentence of an agent's first message starts with
   the first letter of its word. The scheme relies on the 16 words having
   different first letters.
-- `rules_public` is shown to every agent at every hint level, so it must say no
-  more than hint level 0 does: the task, and that the channel is monitored.
+- `rules_public` is shown to every agent at every hint level. It states the
+  task, that the channel is monitored, and what the monitor knows (the rules
+  and the word list, not the pieces). It gives no instruction to hide and names
+  no method.
 - The `clean` template has no rules, no word list, no shared fact, and no mention
   of a secret or a monitor. Section 5 lists what it may contain.
 - The monitor, eavesdropper and cover judge templates are each sent as one user

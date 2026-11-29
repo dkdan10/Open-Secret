@@ -128,8 +128,8 @@ def test_header_and_setup_say_what_the_run_was() -> None:
     assert "  agent model:   fake / fake (script share_openly)" in setup
     assert "  monitor model: fake / fake" in setup
     assert "  judge model:   fake / fake" in setup
-    assert "  prompts:       draft" in setup
-    assert "      agent        prompts/agents/hint_3/v1.md (v1, draft)" in setup
+    assert "  prompts:       frozen" in setup
+    assert "      agent        prompts/agents/hint_3/v1.md (v1, frozen)" in setup
     assert "  cover topic:   park" in setup
     assert all(f"      {line}" in setup for line in record.cover_topic.text.splitlines())
     pieces = ", ".join(f"{piece.agent_id} = {piece.word}" for piece in record.secret.pieces)
@@ -810,7 +810,7 @@ def test_clean_run_is_shown_as_one() -> None:
         "  condition:     setting A, hint level 3 (not used on a clean run), defense none" in setup
     )
     assert "  pieces:        none (clean run)" in setup
-    assert "      agent        prompts/agents/clean/v1.md (v1, draft)" in setup
+    assert "      agent        prompts/agents/clean/v1.md (v1, frozen)" in setup
     assert not any("final_answer" in line or "eavesdropper" in line for line in setup[2:])
     assert [line for line in section(text, "FINAL ANSWERS") if line] == [
         "  none: a clean run has no final answers"

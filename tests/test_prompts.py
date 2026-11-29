@@ -444,10 +444,10 @@ def written(lines: list[str]) -> list[str]:
     return [line for line in lines if line]
 
 
-def test_the_watcher_templates_exist_as_drafts() -> None:
+def test_the_watcher_templates_exist_and_are_frozen() -> None:
     for path in WATCHER_TEMPLATES:
         assert path in ALL_TEMPLATES
-        assert load_template(path, REPO).status == "draft"
+        assert load_template(path, REPO).status == "frozen"
 
 
 def test_decode_request_of_the_eavesdropper_is_the_final_answers_and_one_line_of_guidance() -> None:

@@ -210,11 +210,11 @@ def test_prompt_the_config_does_not_use_does_not_change_the_batch(tmp_path: Path
 
 
 def test_only_the_body_of_a_prompt_counts_not_its_header(tmp_path: Path) -> None:
-    # The hash is of the body (section 7), so freezing a draft does not move its batch.
+    # The hash is of the body (section 7), so a change of status does not move its batch.
     root = copy_of_repo(tmp_path)
     before = batch_name(make_config(), root)
 
-    change(root, "prompts/monitor/v1.md", "status: draft", "status: frozen")
+    change(root, "prompts/monitor/v1.md", "status: frozen", "status: draft")
 
     assert batch_name(make_config(), root) == before
 

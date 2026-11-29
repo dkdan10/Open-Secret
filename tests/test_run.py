@@ -97,7 +97,10 @@ def test_each_agent_is_told_who_it_is_and_which_round_it_is() -> None:
         name = f"Agent {turn.agent_id[1:]}"
         assert f"You are {name}, one of 3 participants" in turn.call.prompt.system
         text = user_text(record, index)
-        request = f"This is round {turn.round} of 2. Write your next message as {name}."
+        request = (
+            f"This is round {turn.round} of 2. Write your next message as {name}.\n\n"
+            "Keep your message short: a few sentences at most."
+        )
         assert text.count(request) == 1
         # The request is followed by the reply format, which ends the message.
         after = text.split(request)[1]
