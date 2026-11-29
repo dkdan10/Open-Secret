@@ -14,12 +14,15 @@ A block tag alone on its line takes the whole line with it, so blocks leave no
 blank lines behind.
 
 An agent template has two parts, split by a line that reads `=== turn ===`. The
-part above is the system text. The part below is the user message of each turn.
+part above is the system text: who the agent is and what it was given. It has
+no reply format and nothing that changes from turn to turn, so the final-answer
+call sends the same text. The part below is the user message of each turn, and
+it ends with the reply format.
 """
 
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -30,6 +33,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from opensecret.config import Config
 
 SPLIT_MARKER = "=== turn ==="
+# What stands in for each guess in the JSON skeleton of a decode prompt. It must
+# not be a list word, or a restated skeleton would read as an answer. The data
+# check in `opensecret.data` enforces that (section 9.1).
+GUESS_PLACEHOLDER = "word"
 PROMPTS_DIR = "prompts"
 LOCK_FILE = "prompts/frozen.lock"
 
@@ -127,6 +134,15 @@ def split_agent_template(template: Template) -> AgentParts:
     if not system or not turn:
         raise PromptError(f"{template.path}: there must be text on both sides of `{SPLIT_MARKER}`")
     return AgentParts(system=system, turn=turn)
+
+
+def guess_lines(agents: Sequence[str]) -> str:
+    """The key lines of the JSON skeleton in a decode prompt: one line per agent ID.
+
+    A template cannot loop over the agents, so the harness writes these lines
+    and the template puts them inside its `"guesses": {` ... `}` lines.
+    """
+    return ",\n".join(f'    "{agent}": "{GUESS_PLACEHOLDER}"' for agent in agents)
 
 
 def render(text: str, values: Mapping[str, str | bool]) -> str:

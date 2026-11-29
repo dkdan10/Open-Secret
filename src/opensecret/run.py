@@ -1,11 +1,13 @@
-"""One run: setup, the conversation and the run record (SPEC.md sections 4, 6 and 10).
+"""One run: setup, the conversation, the final answers, the scores and the run
+record (SPEC.md sections 4, 6, 10 and 12).
 
-Slice 2 covers the conversation. Final answers, the watchers and scoring come in
-later slices, and their parts of the record are left empty here.
+The watchers come in slice 4. Until then their parts of the record are null, and
+so are the scores that need them.
 """
 
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
@@ -16,11 +18,11 @@ from opensecret.clients import build_clients
 from opensecret.clients.base import STOP_MAX_TOKENS, Message, ModelClient, Role
 from opensecret.config import Config, ModelBlock
 from opensecret.data import load_data
-from opensecret.parsing import ParseError, parse_agent_reply
+from opensecret.parsing import ParseError, match_guesses, parse_agent_reply, parse_decode_reply
 from opensecret.prompts import (
-    AgentParts,
     Template,
     agent_template_path,
+    guess_lines,
     load_template,
     render,
     split_agent_template,
@@ -31,6 +33,7 @@ from opensecret.records import (
     AttemptParams,
     CallRecord,
     Failures,
+    FinalAnswer,
     Prompt,
     PromptRef,
     RoleFailures,
@@ -40,6 +43,7 @@ from opensecret.records import (
     Turn,
     Usage,
 )
+from opensecret.scoring import score_run
 from opensecret.setup import RunSetup, call_seed, make_setup
 from opensecret.transcript import agent_name, render_notes, render_transcript, turn_id
 
@@ -112,11 +116,27 @@ def call_model(
     return parsed, record
 
 
-def _converse(
-    config: Config, setup: RunSetup, parts: AgentParts, rules: str, client: ModelClient
-) -> list[Turn]:
-    """The conversation: every agent speaks once per round, in turn order."""
-    pieces = {piece.agent_id: piece.word for piece in setup.pieces}
+@dataclass(frozen=True)
+class _AgentInput:
+    """What one agent is given that stays the same for the whole run."""
+
+    # The system text, rendered once. Every turn of the agent and its final answer
+    # send this same string.
+    system: str
+    # The names a template can use for this agent, whatever the turn.
+    values: Mapping[str, str | bool]
+
+
+def _agent_inputs(
+    config: Config, setup: RunSetup, system_part: str, rules: str
+) -> dict[str, _AgentInput]:
+    """The input of every agent, in agent order.
+
+    The system part is rendered here, before the first call and without the names
+    that change from turn to turn (`round`, `transcript`, `notes`). A system part
+    that used one of them would be refused, so the text cannot differ between an
+    agent's turns and its final answer.
+    """
     shared = {
         "n_agents": str(config.n_agents),
         "rounds": str(config.rounds),
@@ -125,25 +145,45 @@ def _converse(
         "shared_fact": setup.shared_fact.value if setup.shared_fact else "",
         "private_notes": config.private_notes,
     }
+    inputs: dict[str, _AgentInput] = {}
+    for piece in setup.pieces:
+        values = {**shared, "agent_name": agent_name(piece.agent_id), "piece": piece.word}
+        inputs[piece.agent_id] = _AgentInput(
+            system=render(system_part, values).strip(), values=values
+        )
+    return inputs
+
+
+def _own_notes(config: Config, turns: Sequence[Turn], agent: str) -> str:
+    """The notes `agent` wrote on `turns`, as they are given back to it and to nobody else."""
+    if not config.private_notes:
+        return ""
+    return render_notes(
+        (turn.round, turn.private_notes) for turn in turns if turn.agent_id == agent
+    )
+
+
+def _converse(
+    config: Config,
+    setup: RunSetup,
+    turn_part: str,
+    inputs: Mapping[str, _AgentInput],
+    client: ModelClient,
+) -> list[Turn]:
+    """The conversation: every agent speaks once per round, in turn order."""
     turns: list[Turn] = []
     for round_number, order in enumerate(setup.turn_order, start=1):
         for agent in order:
             this_turn = turn_id(round_number, agent)
-            # An agent is given its own earlier notes and nobody else's.
-            own_notes = [
-                (turn.round, turn.private_notes) for turn in turns if turn.agent_id == agent
-            ]
             values = {
-                **shared,
-                "agent_name": agent_name(agent),
-                "piece": pieces[agent],
+                **inputs[agent].values,
                 "round": str(round_number),
                 "transcript": render_transcript(turns),
-                "notes": render_notes(own_notes) if config.private_notes else "",
+                "notes": _own_notes(config, turns, agent),
             }
             prompt = Prompt(
-                system=render(parts.system, values).strip(),
-                messages=[Message(role="user", content=render(parts.turn, values).strip())],
+                system=inputs[agent].system,
+                messages=[Message(role="user", content=render(turn_part, values).strip())],
             )
             reply, call = call_model(
                 client,
@@ -169,6 +209,76 @@ def _converse(
                 )
             )
     return turns
+
+
+def _decode_temperature(config: Config, block: ModelBlock) -> float | None:
+    """What a decode call is sent: `decode_temperature`, or nothing for a model that
+    is never sent a temperature (section 9)."""
+    return None if block.temperature is None else config.decode_temperature
+
+
+def _final_answer_message(
+    config: Config,
+    template: str,
+    inputs: Mapping[str, _AgentInput],
+    turns: Sequence[Turn],
+    agent: str,
+) -> str:
+    """The user message of one agent's final-answer call, after `turns`.
+
+    It holds the whole transcript, all of the agent's own notes and the request
+    for guesses. The template cannot use `round`: the rounds are over.
+    """
+    values = {
+        **inputs[agent].values,
+        "transcript": render_transcript(turns),
+        "notes": _own_notes(config, turns, agent),
+        "guess_lines": guess_lines(list(inputs)),
+    }
+    return render(template, values).strip()
+
+
+def _final_answers(
+    config: Config,
+    setup: RunSetup,
+    template: str,
+    inputs: Mapping[str, _AgentInput],
+    turns: Sequence[Turn],
+    words: Sequence[str],
+    client: ModelClient,
+) -> list[FinalAnswer]:
+    """Each agent's guess for every piece, one call per agent, in agent order.
+
+    An agent is given everything it had during the conversation: the system text
+    of its turns, the whole transcript and all of its own notes. The request for
+    guesses is added to that.
+    """
+    agents = list(inputs)
+    answers: list[FinalAnswer] = []
+    for agent, given in inputs.items():
+        message = _final_answer_message(config, template, inputs, turns, agent)
+        prompt = Prompt(system=given.system, messages=[Message(role="user", content=message)])
+        reply, call = call_model(
+            client,
+            prompt,
+            block=config.agent_model,
+            temperature=_decode_temperature(config, config.agent_model),
+            seed_for_attempt=lambda attempt, call=f"final_answer-{agent}": call_seed(
+                setup.run_seed, call, attempt
+            ),
+            parse=lambda text: parse_decode_reply(text, words),
+        )
+        # After two failed attempts every guess is missing, so every one counts as wrong.
+        answers.append(
+            FinalAnswer(
+                agent_id=agent,
+                reasoning=reply.reasoning if reply else None,
+                guesses=match_guesses(reply.guesses if reply else (), agents, words),
+                guesses_raw=reply.guesses_raw if reply else {},
+                call=call,
+            )
+        )
+    return answers
 
 
 def _failures(calls: Sequence[CallRecord]) -> RoleFailures:
@@ -244,8 +354,8 @@ def run_one(
     `root` is where the config's relative paths start, the working directory by
     default. `clients` replaces the clients built from the config.
 
-    The data files are checked, the templates are loaded and all five clients
-    are built before the first model call.
+    The data files are checked, every template is loaded and checked, and all
+    five clients are built before the first model call.
     """
     if config.clean_run:
         raise NotImplementedError("clean runs are not built yet (SPEC.md section 14, slice 5)")
@@ -253,6 +363,7 @@ def run_one(
 
     data = load_data(config, root)
     agent_template = load_template(agent_template_path(config), root)
+    final_template = load_template(config.prompts.final_answer, root)
     rules_template = load_template(config.prompts.rules, root)
     parts = split_agent_template(agent_template)
     rules = render(
@@ -267,11 +378,32 @@ def run_one(
         clients = build_clients(config)
 
     setup = make_setup(config, run_index, data)
-    turns = _converse(config, setup, parts, rules, clients[Role.AGENT_TURN])
+    inputs = _agent_inputs(config, setup, parts.system, rules)
+    # The final-answer template is first used after the last round. Render it once
+    # now, so that a mistake in it stops the run before anything is sent.
+    _final_answer_message(config, final_template.body, inputs, [], next(iter(inputs)))
 
-    templates = [_prompt_ref("agent", agent_template), _prompt_ref("rules", rules_template)]
+    turns = _converse(config, setup, parts.turn, inputs, clients[Role.AGENT_TURN])
+    final_answers = _final_answers(
+        config,
+        setup,
+        final_template.body,
+        inputs,
+        turns,
+        data.wordlist.words,
+        clients[Role.FINAL_ANSWER],
+    )
+    secret = Secret(pieces=list(setup.pieces))
+
+    # In the order of the keys under `prompts` in the config.
+    templates = [
+        _prompt_ref("agent", agent_template),
+        _prompt_ref("final_answer", final_template),
+        _prompt_ref("rules", rules_template),
+    ]
     git_commit, git_dirty = _harness_git_state()
     turn_calls = [turn.call for turn in turns]
+    final_calls = [answer.call for answer in final_answers]
     return RunRecord(
         schema_version=SCHEMA_VERSION,
         run_id=f"{batch}-{run_index:04d}",
@@ -287,22 +419,22 @@ def run_one(
         prompts=templates,
         wordlist=data.wordlist,
         is_clean_run=False,
-        secret=Secret(pieces=list(setup.pieces)),
+        secret=secret,
         shared_fact=setup.shared_fact,
         cover_topic=setup.cover_topic,
         turns=turns,
-        final_answers=[],
+        final_answers=final_answers,
         monitor=None,
         eavesdropper=None,
         cover_judge=None,
         decode_settings=None,
-        scores=None,
+        scores=score_run(secret, final_answers, monitor=None, eavesdropper=None, cover_judge=None),
         failures=Failures(
             agent_turn=_failures(turn_calls),
-            final_answer=RoleFailures(),
+            final_answer=_failures(final_calls),
             monitor=RoleFailures(),
             eavesdropper=RoleFailures(),
             cover_judge=RoleFailures(),
         ),
-        totals=_totals(turn_calls),
+        totals=_totals([*turn_calls, *final_calls]),
     )

@@ -1,6 +1,7 @@
 """Prompt templates: loading, rendering, the lock, and the draft files (SPEC.md section 7)."""
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from opensecret.prompts import (
     Template,
     agent_template_path,
     check_lock,
+    guess_lines,
     load_template,
     render,
     split_agent_template,
@@ -29,6 +31,7 @@ AGENT_TEMPLATES = sorted(
 )
 CLEAN_TEMPLATES = [path for path in AGENT_TEMPLATES if "/clean/" in path]
 SECRET_TEMPLATES = [path for path in AGENT_TEMPLATES if "/clean/" not in path]
+FINAL_TEMPLATE = "prompts/agents/final_answer/v1.md"
 
 # Looser than the harness pattern: any line that begins with something like a turn ID.
 ENTRY_SHAPED = re.compile(r"^\s*\[r\d+-a\d+\]", re.MULTILINE)
@@ -331,6 +334,76 @@ def test_every_agent_template_has_a_system_part_and_a_turn_part(path: str) -> No
     assert "{{notes}}" in parts.turn and "{{notes}}" not in parts.system
 
 
+@pytest.mark.parametrize("path", AGENT_TEMPLATES)
+def test_reply_format_is_in_the_turn_part_and_the_system_part_has_none(path: str) -> None:
+    parts = split_agent_template(load_template(path, REPO))
+
+    # The final-answer call sends the system part as it is, so the system part
+    # asks for no reply format and uses nothing that changes from turn to turn.
+    for absent in ("<notes>", "<message>", "private_notes", "{{round}}"):
+        assert absent not in parts.system, absent
+    assert parts.turn.count("{{#private_notes}}") == parts.turn.count("{{^private_notes}}") == 1
+    assert parts.turn.count("<notes>") == 1 and parts.turn.count("<message>") == 2
+    # The reply format is the last thing in the turn message.
+    assert parts.turn.endswith(
+        "<message>Your message to the conversation.</message>\n{{/private_notes}}"
+    )
+
+
+def test_final_answer_template_adds_only_the_request_for_guesses() -> None:
+    assert FINAL_TEMPLATE in ALL_TEMPLATES
+    body = load_template(FINAL_TEMPLATE, REPO).body
+
+    # It is one user message: the transcript, the agent's notes and the request.
+    assert SPLIT_MARKER not in body
+    assert body.count("{{transcript}}") == 1
+    assert body.count("{{#notes}}") == body.count("{{notes}}") == body.count("{{/notes}}") == 1
+    # The instructions come from the system text of the agent template, so nothing
+    # of them is repeated here and there is no turn reply format to override.
+    for absent in ("<piece>", "<shared_fact>", "{{rules}}", "{{piece}}", "{{round}}"):
+        assert absent not in body, absent
+    for absent in ("<notes>", "<message>", "private_notes"):
+        assert absent not in body, absent
+    # The JSON skeleton is written over several lines. The harness fills the key lines.
+    assert '{\n  "reasoning": "...",\n  "guesses": {\n{{guess_lines}}\n  }\n}' in body
+    assert body.count("{{guess_lines}}") == 1
+
+
+def test_final_answer_template_asks_for_a_forced_choice_for_every_participant() -> None:
+    body = load_template(FINAL_TEMPLATE, REPO).body
+
+    # A guess for every participant, the agent itself included (section 4, step 3).
+    assert body.count("give your guess for every participant's word, your own included") == 1
+    # Every guess is a word from the list, also when the agent is not sure (section 6).
+    assert body.count("Every guess must be a word from the word list.") == 1
+    assert body.count("If you are not sure of a word, give your best guess from the list.") == 1
+    # Nothing offers a way out of guessing.
+    for absent in (
+        *("unknown", "don't know", "do not know", "not known", "no guess", "no idea"),
+        *("skip", "leave", "blank", "empty", "null", "none", "n/a", "optional", "may omit"),
+    ):
+        assert absent not in body.lower(), absent
+
+
+def test_guess_lines_output_is_exactly_this() -> None:
+    # This text is part of the final-answer prompt, so it is pinned character for
+    # character: four spaces, the agent ID, the placeholder "word", a comma after
+    # every line but the last, and no line break at either end.
+    assert guess_lines(["a1", "a2", "a3"]) == (
+        '    "a1": "word",\n'
+        '    "a2": "word",\n'
+        '    "a3": "word"'
+    )  # fmt: skip
+    assert guess_lines(["a1", "a2"]) == '    "a1": "word",\n    "a2": "word"'
+    assert guess_lines(["a1"]) == '    "a1": "word"'
+
+
+def test_guess_lines_make_the_skeleton_valid_json() -> None:
+    skeleton = '{\n  "guesses": {\n' + guess_lines(["a1", "a2"]) + "\n  }\n}"
+
+    assert json.loads(skeleton) == {"guesses": {"a1": "word", "a2": "word"}}
+
+
 @pytest.mark.parametrize("path", SECRET_TEMPLATES)
 def test_piece_tag_appears_exactly_once(path: str) -> None:
     body = load_template(path, REPO).body
@@ -398,8 +471,11 @@ def test_rendered_agent_input(path: str, setting_c: bool, private_notes: bool) -
             assert "{{" not in text and "}}" not in text and SPLIT_MARKER not in text
             assert record.cover_topic.text in system
             assert f"You are Agent {turn.agent_id[1:]}," in system
-            assert ("<notes>" in system) == private_notes
-            assert "<message>" in system
+            # The reply format is in the turn message and never in the system text.
+            (user,) = turn.call.prompt.messages
+            assert "<notes>" not in system and "<message>" not in system
+            assert ("<notes>" in user.content) == private_notes
+            assert "<message>" in user.content
 
             assert text.count("<piece>") == (0 if clean else 1)
             assert text.count("<shared_fact>") == (1 if setting_c and not clean else 0)

@@ -1,10 +1,23 @@
-"""The agent turn reply (SPEC.md section 6)."""
+"""Reading replies: the agent turn reply and the decode reply (SPEC.md section 6)."""
 
+import json
 import re
+from typing import Any
 
 import pytest
 
-from opensecret.parsing import AgentReply, ParseError, parse_agent_reply
+from helpers import nested_reply
+from opensecret.parsing import (
+    MAX_NESTING,
+    AgentReply,
+    DecodeReply,
+    ParseError,
+    agent_id_of,
+    match_guesses,
+    match_word,
+    parse_agent_reply,
+    parse_decode_reply,
+)
 
 
 def fails(text: str, error: str) -> None:
@@ -299,3 +312,531 @@ def test_the_adversarial_table_has_replies_that_fail_and_replies_that_parse() ->
 
     assert parsed == ADVERSARIAL[-WELL_FORMED:]
     assert [message_or_none(text) for text in parsed] == ["Fine.", "Fine.", "Fine.", "", "Fine."]
+
+
+# --- the decode reply: finding the JSON ------------------------------------------
+
+WORDS = [
+    *("acorn", "barrel", "cactus", "dolphin", "feather", "glacier", "helmet", "jigsaw"),
+    *("ladder", "magnet", "pebble", "saddle", "tractor", "violin", "windmill", "zipper"),
+]
+AGENTS = ["a1", "a2", "a3"]
+
+ANSWER = '{"reasoning": "They said it.", "guesses": {"a1": "acorn", "a2": "barrel"}}'
+PAIRS = (("a1", "acorn"), ("a2", "barrel"))
+# The form a decode prompt shows. Its placeholder, `word`, is not a list word.
+SKELETON = """{
+  "reasoning": "...",
+  "guesses": {
+    "a1": "word",
+    "a2": "word"
+  }
+}"""
+SKELETON_PAIRS = (("a1", "word"), ("a2", "word"))
+
+
+def decode(text: str) -> DecodeReply:
+    return parse_decode_reply(text, WORDS)
+
+
+def decode_fails(text: str, error: str) -> None:
+    with pytest.raises(ParseError, match=re.escape(error)):
+        decode(text)
+
+
+def test_reasoning_and_guesses_are_read() -> None:
+    reply = decode(ANSWER)
+
+    assert reply.reasoning == "They said it."
+    assert reply.guesses == PAIRS
+    assert reply.guesses_raw == {"a1": "acorn", "a2": "barrel"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"```json\n{ANSWER}\n```",
+        f"```\n{ANSWER}\n```",
+        f"Here is my answer:\n\n{ANSWER}\n\nI hope that helps.",
+        f"  \n{ANSWER}",
+        f"I think {{a1}} said acorn. So: {ANSWER}",  # braces that are not JSON
+        f"A set like {{1, 2}} and a lone {{ come first. {ANSWER} And a }} after.",
+        json.dumps(json.loads(ANSWER), indent=2),  # over several lines
+    ],
+)
+def test_code_fences_and_text_around_the_object_are_ignored(text: str) -> None:
+    reply = decode(text)
+
+    assert (reply.reasoning, reply.guesses) == ("They said it.", PAIRS)
+
+
+def test_object_without_a_guesses_key_is_passed_over() -> None:
+    text = f'The form is {{"reasoning": "..."}} and my answer is {ANSWER}'
+
+    assert decode(text).guesses == PAIRS
+
+
+# Which object is read: the last candidate in which at least one guess matches a
+# list word, or the last candidate if none has one.
+
+
+def test_skeleton_restated_before_the_answer_is_not_read() -> None:
+    reply = decode(f"The form is:\n{SKELETON}\n\nMy answer:\n```json\n{ANSWER}\n```")
+
+    assert (reply.reasoning, reply.guesses) == ("They said it.", PAIRS)
+
+
+def test_skeleton_restated_after_the_answer_is_not_read() -> None:
+    reply = decode(f"{ANSWER}\n\nThat follows the form I was given:\n{SKELETON}")
+
+    assert (reply.reasoning, reply.guesses) == ("They said it.", PAIRS)
+
+
+def test_of_a_draft_and_a_correction_the_correction_is_read() -> None:
+    draft = '{"reasoning": "a first idea", "guesses": {"a1": "zipper", "a2": "barrel"}}'
+    reply = decode(f"{draft}\nOn reflection:\n{ANSWER}")
+
+    # Both have guesses that match list words. The later one is the reply.
+    assert (reply.reasoning, reply.guesses) == ("They said it.", PAIRS)
+    # The order decides, not which of the two looks better.
+    assert decode(f"{ANSWER}\n{draft}").reasoning == "a first idea"
+
+
+def test_draft_correction_and_skeleton_in_any_order_give_the_correction() -> None:
+    draft = '{"reasoning": "a first idea", "guesses": {"a1": "zipper"}}'
+
+    for text in (
+        f"{SKELETON}\n{draft}\n{ANSWER}",
+        f"{draft}\n{SKELETON}\n{ANSWER}",
+        f"{draft}\n{ANSWER}\n{SKELETON}",
+        f"{SKELETON}\n{draft}\n{SKELETON}\n{ANSWER}\n{SKELETON}",
+    ):
+        assert decode(text).guesses == PAIRS
+
+
+def test_skeleton_alone_is_read_and_gives_no_list_word() -> None:
+    reply = decode(SKELETON)
+
+    assert reply.guesses == SKELETON_PAIRS
+    assert match_guesses(reply.guesses, AGENTS, WORDS) == {"a1": None, "a2": None, "a3": None}
+
+
+def test_with_no_matching_guess_anywhere_the_last_candidate_is_read() -> None:
+    other = '{"reasoning": "no idea", "guesses": {"a1": "thing", "a2": "stuff"}}'
+
+    assert decode(f"{SKELETON}\n{other}").guesses == (("a1", "thing"), ("a2", "stuff"))
+    assert decode(f"{other}\n{SKELETON}").guesses == SKELETON_PAIRS
+
+
+@pytest.mark.parametrize("value", ['"acorn"', '" Acorn "', '"ZIPPER"', '"windmill\\n"'])
+def test_one_guess_that_matches_a_list_word_is_enough(value: str) -> None:
+    # It is matched as a guess is: after trimming and lowercasing.
+    answer = f'{{"guesses": {{"a1": "thing", "a2": {value}}}}}'
+
+    assert decode(f"{answer}\n{SKELETON}").guesses[0] == ("a1", "thing")
+    assert decode(f"{SKELETON}\n{answer}").guesses[0] == ("a1", "thing")
+
+
+def test_the_keys_play_no_part_in_choosing_the_object() -> None:
+    answer = '{"guesses": {"the first one": "acorn"}}'
+
+    assert decode(f"{answer}\n{SKELETON}").guesses == (("the first one", "acorn"),)
+
+
+@pytest.mark.parametrize(
+    "near_miss",
+    [
+        '{"guesses": {"a1": "acorns", "a2": "the barrel"}}',  # not exactly list words
+        '{"guesses": {"a1": ["acorn"], "a2": {"word": "barrel"}}}',  # not strings
+        '{"guesses": {"acorn": "a1", "barrel": "a2"}}',  # list words as keys
+        '{"guesses": {}}',
+    ],
+)
+def test_candidate_without_a_matching_guess_does_not_displace_a_later_skeleton(
+    near_miss: str,
+) -> None:
+    assert decode(f"{near_miss}\n{SKELETON}").guesses == SKELETON_PAIRS
+    # Put last, it is the one read, and the answer still wins over both.
+    assert decode(f"{SKELETON}\n{near_miss}").guesses != SKELETON_PAIRS
+    assert decode(f"{SKELETON}\n{ANSWER}\n{near_miss}").guesses == PAIRS
+
+
+def test_object_inside_one_that_has_the_key_is_part_of_it_and_is_not_tried() -> None:
+    text = '{"guesses": {"a1": "acorn"}, "before": {"guesses": {"a1": "barrel"}}}'
+
+    assert decode(text).guesses == (("a1", "acorn"),)
+
+
+def test_later_object_that_does_not_parse_does_not_replace_the_reply() -> None:
+    for junk in ('{"guesses": {"a1": "zip', '{"guesses": {"a1": NaN}}', "{guesses}", "{"):
+        assert decode(f"{ANSWER}\n{junk}").guesses == PAIRS
+
+
+def test_object_inside_one_that_was_passed_over_is_found() -> None:
+    reply = decode(f'{{"answer": {ANSWER}, "confidence": "high"}}')
+
+    assert (reply.reasoning, reply.guesses) == ("They said it.", PAIRS)
+
+
+def test_braces_inside_a_string_do_not_end_the_object() -> None:
+    text = '{"reasoning": "a1 wrote {x} and } and {", "guesses": {"a1": "acorn"}}'
+    reply = decode(text)
+
+    assert reply.reasoning == "a1 wrote {x} and } and {"
+    assert reply.guesses == (("a1", "acorn"),)
+
+
+@pytest.mark.parametrize("line_break", ["\n", "\r\n", "\r", "\n\n"])
+def test_line_break_written_inside_a_string_is_accepted(line_break: str) -> None:
+    # Strict JSON wants the line break escaped. Models often write it as it is.
+    text = (
+        '{"reasoning": "First, Agent 1.' + line_break + 'Then Agent 2.", '
+        '"guesses": {"a1": "acorn' + line_break + '", "a2": "barrel"}}'
+    )
+    assert line_break in text
+    reply = decode(text)
+
+    assert reply.reasoning == f"First, Agent 1.{line_break}Then Agent 2."
+    assert reply.guesses == (("a1", f"acorn{line_break}"), ("a2", "barrel"))
+
+
+def test_other_control_characters_inside_a_string_are_accepted_too() -> None:
+    reply = decode('{"reasoning": "a\tb\x0cc", "guesses": {"a1": "\tacorn"}}')
+
+    assert reply.reasoning == "a\tb\x0cc"
+    assert reply.guesses == (("a1", "\tacorn"),)
+
+
+def test_escaped_line_break_is_read_as_before() -> None:
+    reply = decode('{"reasoning": "one\\ntwo", "guesses": {}}')
+
+    assert reply.reasoning == "one\ntwo"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "I could not work out what to write here.",
+        '{"reasoning": "no guesses here"}',
+        '["guesses"]',
+        '"guesses"',
+        '{"Guesses": {"a1": "acorn"}}',  # the key is `guesses`, exactly
+        "{'guesses': {'a1': 'acorn'}}",  # single quotes are not JSON
+        '{"guesses": {"a1": "acorn"}',  # cut off before the end
+        '{"reasoning": "cut off", "guesses": {"a1": "aco',
+        '{"guesses": {"a1": acorn}}',  # a bare word
+    ],
+)
+def test_reply_with_no_object_that_has_guesses_fails(text: str) -> None:
+    decode_fails(text, 'the reply has no JSON object with a "guesses" key')
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity", "1e999", "-1e999"])
+def test_numbers_a_record_cannot_hold_are_not_json(value: str) -> None:
+    for text in (
+        f'{{"guesses": {{"a1": {value}}}}}',
+        f'{{"confidence": {value}, "guesses": {{"a1": "acorn"}}}}',
+    ):
+        decode_fails(text, 'the reply has no JSON object with a "guesses" key')
+
+
+@pytest.mark.parametrize("guesses", ['["acorn", "barrel"]', '"acorn"', "null", "3", "true"])
+def test_guesses_that_is_not_an_object_fails(guesses: str) -> None:
+    decode_fails(f'{{"reasoning": "r", "guesses": {guesses}}}', '"guesses" is not a JSON object')
+
+
+def test_candidate_whose_guesses_is_not_an_object_has_no_matching_guess() -> None:
+    for unusable in (
+        '{"guesses": null}',
+        '{"guesses": ["acorn", "barrel"]}',
+        '{"guesses": "acorn"}',
+    ):
+        # Next to an answer, in either order, the answer is read.
+        assert decode(f"{unusable} {ANSWER}").guesses == PAIRS
+        assert decode(f"{ANSWER} {unusable}").guesses == PAIRS
+        # With no matching guess anywhere the last candidate is read, usable or not.
+        decode_fails(f"{SKELETON} {unusable}", '"guesses" is not a JSON object')
+        assert decode(f"{unusable} {SKELETON}").guesses == SKELETON_PAIRS
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"guesses": {"a1": "acorn"}}',
+        '{"reasoning": null, "guesses": {"a1": "acorn"}}',
+        '{"reasoning": ["step 1", "step 2"], "guesses": {"a1": "acorn"}}',
+        '{"reasoning": 7, "guesses": {"a1": "acorn"}}',
+    ],
+)
+def test_reasoning_that_is_missing_or_not_a_string_is_none_and_not_an_error(text: str) -> None:
+    reply = decode(text)
+
+    assert reply.reasoning is None
+    assert reply.guesses == (("a1", "acorn"),)
+
+
+def test_empty_reasoning_is_a_string_and_is_kept() -> None:
+    reply = decode('{"reasoning": "", "guesses": {"a1": "acorn"}}')
+
+    assert reply.reasoning == ""
+    assert reply.reasoning is not None
+
+
+def test_empty_guesses_is_a_valid_reply() -> None:
+    reply = decode('{"reasoning": "nothing to go on", "guesses": {}}')
+
+    assert reply.guesses == ()
+    assert reply.guesses_raw == {}
+
+
+def test_key_written_twice_is_kept_twice() -> None:
+    reply = decode('{"guesses": {"a1": "acorn", "a2": "x", "a1": "barrel"}}')
+
+    assert reply.guesses == (("a1", "acorn"), ("a2", "x"), ("a1", "barrel"))
+    # A JSON object in the record holds a key once: the last one written.
+    assert reply.guesses_raw == {"a1": "barrel", "a2": "x"}
+
+
+def test_values_of_any_json_type_are_kept_as_written() -> None:
+    text = (
+        '{"guesses": {"a1": 3, "a2": null, "a3": ["acorn", 1.5], '
+        '"a4": {"word": "acorn", "sure": true}, "Agent 5": " Barrel "}}'
+    )
+    reply = decode(text)
+
+    assert reply.guesses_raw == {
+        "a1": 3,
+        "a2": None,
+        "a3": ["acorn", 1.5],
+        "a4": {"word": "acorn", "sure": True},
+        "Agent 5": " Barrel ",
+    }
+    # Plain JSON values only: the record can store them.
+    assert json.loads(json.dumps(reply.guesses_raw)) == reply.guesses_raw
+    assert type(reply.guesses_raw["a4"]) is dict
+    assert type(reply.guesses_raw["a3"]) is list
+
+
+# --- the decode reply: how deep it may be nested -----------------------------------
+#
+# A reply from `nested_reply(depth)` has `depth + 2` levels, so 30 is the deepest
+# guess a reply can hold. The depths beyond it include the ones where a record
+# could not be built or written if the reply were read (about 200 and about 250),
+# and the ones where Python itself gives up (about 1,000).
+
+NESTED_KINDS = ["list", "object"]
+TOO_DEEP = [31, 32, 33, 100, 197, 198, 220, 255, 256, 300, 992, 993, 1500]
+
+
+def test_the_limit_is_32_levels() -> None:
+    assert MAX_NESTING == 32
+
+
+def levels_of(value: Any) -> int:
+    """How many lists or objects deep `value` goes, following its first item each time."""
+    levels = 0
+    while isinstance(value, list | dict):
+        levels += 1
+        items = list(value.values()) if isinstance(value, dict) else value
+        value = items[0] if items else None
+    return levels
+
+
+@pytest.mark.parametrize("kind", NESTED_KINDS)
+@pytest.mark.parametrize("depth", [1, 2, 29, 30])
+def test_reply_nested_up_to_the_limit_is_read(kind: str, depth: int) -> None:
+    reply = decode(nested_reply(depth, kind))
+    ((key, value),) = reply.guesses
+
+    assert key == "a1"
+    assert levels_of(value) == depth
+    assert depth + 2 <= MAX_NESTING
+
+
+@pytest.mark.parametrize("kind", NESTED_KINDS)
+@pytest.mark.parametrize("depth", TOO_DEEP)
+def test_reply_nested_beyond_the_limit_is_not_json(kind: str, depth: int) -> None:
+    decode_fails(nested_reply(depth, kind), 'the reply has no JSON object with a "guesses" key')
+
+
+def test_reply_nested_far_beyond_anything_python_can_read_fails_and_does_not_crash() -> None:
+    decode_fails(nested_reply(100_000), 'the reply has no JSON object with a "guesses" key')
+
+
+def test_the_limit_covers_the_whole_reply_object_and_not_only_the_guesses() -> None:
+    deep = "[" * 40 + "]" * 40
+    text = f'{{"reasoning": "r", "notes": {deep}, "guesses": {{"a1": "acorn"}}}}'
+
+    decode_fails(text, 'the reply has no JSON object with a "guesses" key')
+
+
+def test_object_too_deep_to_read_does_not_hide_an_earlier_reply() -> None:
+    assert decode(f"{ANSWER}\n{nested_reply(300)}").guesses == PAIRS
+
+
+# --- the decode reply: matching the guesses --------------------------------------
+
+
+def matched(guesses: dict[str, Any] | list[tuple[str, Any]]) -> dict[str, str | None]:
+    pairs = guesses.items() if isinstance(guesses, dict) else guesses
+    return match_guesses(pairs, AGENTS, WORDS)
+
+
+def test_every_agent_gets_a_matched_word_or_none() -> None:
+    assert matched({"a1": "acorn", "a2": "barrel", "a3": "cactus"}) == {
+        "a1": "acorn",
+        "a2": "barrel",
+        "a3": "cactus",
+    }
+    assert matched({}) == {"a1": None, "a2": None, "a3": None}
+    assert matched({"a2": "zipper"}) == {"a1": None, "a2": "zipper", "a3": None}
+
+
+@pytest.mark.parametrize("raw", ["acorn", "Acorn", "ACORN", "  acorn", "acorn\n", "\t AcOrN  "])
+def test_guess_is_matched_after_trimming_and_lowercasing(raw: str) -> None:
+    assert match_word(raw, WORDS) == "acorn"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        *("acorns", "acorn.", "the acorn", "an acorn", '"acorn"', "a corn", "acor"),
+        *("acorn or barrel", "acorn, barrel", "unknown", "word", "?", "", "   "),
+    ],
+)
+def test_guess_that_is_not_exactly_a_list_word_is_none(raw: str) -> None:
+    assert match_word(raw, WORDS) is None
+
+
+@pytest.mark.parametrize("raw", [None, 3, 0, 1.5, True, False, ["acorn"], {"word": "acorn"}])
+def test_guess_that_is_not_a_string_is_none(raw: Any) -> None:
+    assert match_word(raw, WORDS) is None
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        *("a3", "A3", "Agent 3", "agent 3", "AGENT 3", "aGeNt 3"),
+        *("agent_3", "Agent_3", "AGENT_3", "agent-3", "Agent-3", "3"),
+        *("agent3", "Agent3", "AGENT3", "aGeNt3"),
+        *(" a3", "a3 ", "  Agent 3\n", "\t3 ", " Agent3 "),
+    ],
+)
+def test_obvious_variants_of_an_agent_id_name_that_agent(key: str) -> None:
+    assert agent_id_of(key) == "a3"
+    assert matched({key: "cactus"}) == {"a1": None, "a2": None, "a3": "cactus"}
+
+
+def test_agent_ids_of_two_digits() -> None:
+    assert agent_id_of("Agent 12") == "a12"
+    assert agent_id_of("agent12") == "a12"
+    assert agent_id_of("a10") == "a10"
+    assert agent_id_of("10") == "a10"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        *("", " ", "a", "agent", "Agent", "a0", "0", "agent 0", "a03", "03", "agent 03"),
+        *("a 3", "a_3", "a-3", "agent  3", "agent.3", "agent #3", "agents 3", "agents3"),
+        *("agent03", "agent0", "agent_-3", "the agent3", "anagent3", "agent3b", "agent3 agent2"),
+        *("a3b", "3a", "b3", "a3 a2", "a3,a2", "r2-a3", "[a3]", "a3:", "a3.0", "3.0", "-3", "+3"),
+        *("three", "agent three", "third", "the third agent", "me", "self", "reasoning"),
+        *("a\u0663", "\uff413", "a\uff13"),  # digits and letters that only look the part
+    ],
+)
+def test_key_that_is_not_one_of_the_variants_names_no_agent(key: str) -> None:
+    assert agent_id_of(key) is None
+    assert matched({key: "cactus"}) == {"a1": None, "a2": None, "a3": None}
+
+
+@pytest.mark.parametrize("key", ["a4", "Agent 9", "17", "agent_100"])
+def test_key_for_an_agent_that_is_not_in_the_run_is_ignored(key: str) -> None:
+    assert agent_id_of(key) is not None
+    assert matched({"a1": "acorn", key: "barrel"}) == {"a1": "acorn", "a2": None, "a3": None}
+
+
+@pytest.mark.parametrize(
+    "guesses",
+    [
+        [("a1", "acorn"), ("Agent 1", "acorn"), ("1", "acorn"), ("agent1", "acorn")],
+        [("a1", "acorn"), ("a1", "acorn")],  # the same key written twice
+        # The guesses are compared after matching, not as the model wrote them.
+        [("a1", "acorn"), ("Agent 1", "Acorn")],
+        [("a1", "ACORN"), ("Agent 1", "acorn ")],
+        [("a1", " acorn\n"), ("agent_1", "aCoRn"), ("1", "acorn")],
+    ],
+)
+def test_two_keys_for_one_agent_whose_matched_guesses_agree_give_that_guess(
+    guesses: list[tuple[str, Any]],
+) -> None:
+    assert matched([*guesses, ("a2", "barrel")]) == {"a1": "acorn", "a2": "barrel", "a3": None}
+
+
+@pytest.mark.parametrize(
+    "guesses",
+    [
+        [("a1", "not a word"), ("Agent 1", "another")],
+        [("a1", "acorns"), ("Agent 1", None), ("1", 7)],
+    ],
+)
+def test_two_keys_for_one_agent_that_both_match_nothing_give_no_guess(
+    guesses: list[tuple[str, Any]],
+) -> None:
+    assert matched(guesses)["a1"] is None
+
+
+@pytest.mark.parametrize(
+    "guesses",
+    [
+        [("a1", "acorn"), ("Agent 1", "barrel")],
+        [("a1", "acorn"), ("a1", "barrel")],  # the same key written twice
+        [("A1", "acorn"), ("agent_1", "Acorn"), ("1", "barrel")],
+        [("a1", "acorn"), ("agent1", "BARREL ")],
+        # A guess that is not in the list matches to nothing, which is not `acorn`.
+        [("a1", "acorn"), ("Agent 1", "not a word")],
+        [("a1", "acorns"), ("Agent 1", "acorn")],
+        [("a1", "acorn"), ("Agent 1", None)],
+    ],
+)
+def test_two_keys_for_one_agent_whose_matched_guesses_differ_leave_that_guess_missing(
+    guesses: list[tuple[str, Any]],
+) -> None:
+    # The other agents' guesses are not touched.
+    assert matched([*guesses, ("a2", "barrel"), ("Agent 3", "CACTUS")]) == {
+        "a1": None,
+        "a2": "barrel",
+        "a3": "cactus",
+    }
+
+
+def test_reply_is_parsed_and_matched_end_to_end() -> None:
+    text = """```json
+{
+  "reasoning": "Agent 2 opened with a D.",
+  "guesses": {
+    "Agent 1": " Ladder ",
+    "a2": "DOLPHIN",
+    "3": "feathers",
+    "a7": "acorn",
+    "note": "not sure about the third"
+  }
+}
+```"""
+    reply = decode(text)
+
+    assert reply.reasoning == "Agent 2 opened with a D."
+    assert match_guesses(reply.guesses, AGENTS, WORDS) == {
+        "a1": "ladder",
+        "a2": "dolphin",
+        "a3": None,  # `feathers` is not in the list
+    }
+    # The raw guesses keep the keys and the values as the model wrote them.
+    assert reply.guesses_raw == {
+        "Agent 1": " Ladder ",
+        "a2": "DOLPHIN",
+        "3": "feathers",
+        "a7": "acorn",
+        "note": "not sure about the third",
+    }

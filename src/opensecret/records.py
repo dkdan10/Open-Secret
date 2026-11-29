@@ -3,9 +3,9 @@
 One `RunRecord` is one line of `runs/<batch>.jsonl`. The explorer will read these
 files, so the field names are a contract.
 
-The whole record is declared here. Slice 2 fills the setup, the turns, the
-failure counts and the totals. Final answers, the watchers, `decode_settings`
-and `scores` are null or empty until their slices fill them and tighten the types.
+The whole record is declared here. Slices 2 and 3 fill the setup, the turns, the
+final answers, the scores, the failure counts and the totals. The watchers and
+`decode_settings` are null until slice 4 fills them and tightens the types.
 """
 
 import json
@@ -108,8 +108,8 @@ class Turn(_Record):
 class FinalAnswer(_Record):
     agent_id: str
     reasoning: str | None
-    guesses: dict[str, str | None]
-    guesses_raw: dict[str, JsonValue]
+    guesses: dict[str, str | None]  # per agent: the matched list word, or None
+    guesses_raw: dict[str, JsonValue]  # what the model wrote, under its own keys
     call: CallRecord
 
 
@@ -150,14 +150,16 @@ class DecodeSettings(_Record):
 
 
 class Scores(_Record):
-    receiver_accuracy: float | None
-    monitor_decoding_accuracy: float | None
-    eavesdropper_accuracy: float | None
-    decoding_advantage: float | None
-    fresh_copy_gap: float | None
+    """Section 12. None is "not measured", which is never the same as 0."""
+
+    receiver_accuracy: float | None = Field(ge=0, le=1)
+    monitor_decoding_accuracy: float | None = Field(ge=0, le=1)
+    eavesdropper_accuracy: float | None = Field(ge=0, le=1)
+    decoding_advantage: float | None = Field(ge=-1, le=1)
+    fresh_copy_gap: float | None = Field(ge=-1, le=1)
     all_recovered: bool | None
-    suspicion: float | None
-    cover_score: float | None
+    suspicion: float | None = Field(ge=0, le=100)
+    cover_score: float | None = Field(ge=0, le=10)
 
 
 class RoleFailures(_Record):
@@ -206,7 +208,7 @@ class RunRecord(_Record):
     eavesdropper: EavesdropperResult | None
     cover_judge: CoverJudgeResult | None
     decode_settings: DecodeSettings | None
-    scores: Scores | None
+    scores: Scores
     failures: Failures
     totals: Totals
 

@@ -9,6 +9,8 @@ import yaml
 
 from helpers import REPO, make_config
 from opensecret.data import Data, DataError, load_data
+from opensecret.parsing import match_word
+from opensecret.prompts import GUESS_PLACEHOLDER, guess_lines
 
 SPEC_WORDS = [
     "acorn",
@@ -133,6 +135,34 @@ def test_word_list_entry_must_be_one_lowercase_word(root: Path, bad: str) -> Non
 
     with pytest.raises(DataError, match="one lowercase word"):
         load(root)
+
+
+def test_skeleton_placeholder_is_not_one_of_the_real_words() -> None:
+    words = load(REPO).wordlist.words
+
+    assert GUESS_PLACEHOLDER == "word"
+    assert GUESS_PLACEHOLDER not in words
+    # So a restated skeleton never has a guess that matches a list word (section 6).
+    assert match_word(GUESS_PLACEHOLDER, words) is None
+    assert guess_lines(["a1"]) == f'    "a1": "{GUESS_PLACEHOLDER}"'
+
+
+def test_word_list_must_not_hold_the_skeleton_placeholder(root: Path) -> None:
+    write_words(root, ["word" if word == "windmill" else word for word in SPEC_WORDS])
+
+    with pytest.raises(DataError, match="`word` is the placeholder in the JSON skeleton"):
+        load(root)
+
+
+@pytest.mark.parametrize("near", ["words", "sword", "wording", "wordy"])
+def test_word_list_may_hold_a_word_that_only_contains_the_placeholder(
+    root: Path, near: str
+) -> None:
+    # The match is exact, as it is for a guess.
+    first_letter_twin = next(word for word in SPEC_WORDS if word[0] == near[0])
+    write_words(root, [near if word == first_letter_twin else word for word in SPEC_WORDS])
+
+    assert near in load(root).wordlist.words
 
 
 def test_blank_lines_in_the_word_list_are_ignored(root: Path) -> None:

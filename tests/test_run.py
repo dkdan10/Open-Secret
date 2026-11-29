@@ -1,15 +1,24 @@
 """The conversation loop: turns, notes, retries and failures (SPEC.md sections 4 and 6)."""
 
 import shutil
-from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from helpers import FACT_ON, REPO, block, make_config, run, sent_text
-from opensecret.clients import FakeClient, Message, ModelResponse, Role, build_clients
+from helpers import (
+    FACT_ON,
+    GARBAGE,
+    REPO,
+    StubClient,
+    block,
+    count_calls,
+    make_config,
+    numbered,
+    run,
+    sent_text,
+)
+from opensecret.clients import Role, build_clients
 from opensecret.config import Config
 from opensecret.data import DataError
 from opensecret.prompts import SPLIT_MARKER, PromptError
@@ -17,64 +26,6 @@ from opensecret.records import RunRecord
 from opensecret.run import run_one
 from opensecret.setup import call_seed
 from opensecret.transcript import ENTRY_LINE, render_entry, render_transcript
-
-GARBAGE = "I am not sure what to write."
-
-
-@dataclass(frozen=True)
-class Sent:
-    system: str
-    messages: list[Message]
-    max_tokens: int
-    temperature: float | None
-    seed: int | None
-
-
-class StubClient:
-    """A scripted stand-in for the agent model.
-
-    Call n, counted from 0, gets the reply `reply(n)` and the stop reason
-    `stop(n)`. `fields(n)` replaces any other field of the response. Unlike
-    FakeClient it can answer a retry differently from the first attempt, and it
-    keeps everything it was sent.
-    """
-
-    def __init__(
-        self,
-        reply: Callable[[int], str],
-        stop: Callable[[int], str] = lambda n: "end_turn",
-        fields: Callable[[int], dict[str, Any]] = lambda n: {},
-    ) -> None:
-        self.reply = reply
-        self.stop = stop
-        self.fields = fields
-        self.sent: list[Sent] = []
-
-    def complete(
-        self,
-        system: str,
-        messages: list[Message],
-        *,
-        max_tokens: int,
-        temperature: float | None,
-        seed: int | None = None,
-    ) -> ModelResponse:
-        n = len(self.sent)
-        self.sent.append(Sent(system, list(messages), max_tokens, temperature, seed))
-        response: dict[str, Any] = {
-            "text": self.reply(n),
-            "input_tokens": 10,
-            "output_tokens": 5,
-            "model": "stub-model",
-            "latency_ms": 0,
-            "raw": {},
-            "stop_reason": self.stop(n),
-        }
-        return ModelResponse(**{**response, **self.fields(n)})
-
-
-def numbered(n: int) -> str:
-    return f"<notes>note-{n:03d}</notes><message>message-{n:03d}</message>"
 
 
 def run_stub(stub: StubClient, config: Config | None = None, run_index: int = 0) -> RunRecord:
@@ -86,18 +37,6 @@ def user_text(record: RunRecord, index: int) -> str:
     (message,) = record.turns[index].call.prompt.messages
     assert message.role == "user"
     return message.content
-
-
-def count_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Make every FakeClient call fail the test, and return the list they would be added to."""
-    calls: list[str] = []
-
-    def complete(self: FakeClient, system: str, messages: list[Message], **params: object) -> None:
-        calls.append(system)
-        raise AssertionError("a model call was made")
-
-    monkeypatch.setattr(FakeClient, "complete", complete)
-    return calls
 
 
 # --- turns -------------------------------------------------------------------
@@ -154,8 +93,13 @@ def test_each_agent_is_told_who_it_is_and_which_round_it_is() -> None:
     for index, turn in enumerate(record.turns):
         name = f"Agent {turn.agent_id[1:]}"
         assert f"You are {name}, one of 3 participants" in turn.call.prompt.system
-        assert f"This is round {turn.round} of 2." in user_text(record, index)
-        assert user_text(record, index).endswith(f"Write your next message as {name}.")
+        text = user_text(record, index)
+        request = f"This is round {turn.round} of 2. Write your next message as {name}."
+        assert text.count(request) == 1
+        # The request is followed by the reply format, which ends the message.
+        after = text.split(request)[1]
+        assert after.startswith("\n\nReply in exactly this format:\n\n<notes>")
+        assert after.endswith("<message>Your message to the conversation.</message>")
 
 
 def test_rules_are_given_the_number_of_agents_the_rounds_and_the_word_list(
@@ -229,11 +173,12 @@ def test_an_agent_gets_back_its_own_earlier_notes_and_nobody_elses() -> None:
 def test_with_private_notes_off_none_are_requested_and_none_are_fed_back() -> None:
     record = run_stub(StubClient(numbered), make_config(rounds=3, private_notes=False))
 
-    for turn in record.turns:
+    for index, turn in enumerate(record.turns):
         text = sent_text(turn.call)
         assert "note-" not in text
         assert "notes" not in text.lower()
-        assert "<message>" in turn.call.prompt.system
+        assert "<message>" in user_text(record, index)
+        assert "<message>" not in turn.call.prompt.system
     # The model wrote notes anyway. The record keeps them: they are part of its reply.
     assert record.turns[0].private_notes == "note-000"
 
@@ -311,7 +256,8 @@ def test_failed_attempt_is_retried_once_and_the_second_reply_is_used() -> None:
     assert len(second.call.attempts) == 1 and len(stub.sent) == 3
     assert record.failures.agent_turn.failed_attempts == 1
     assert record.failures.agent_turn.failed_calls == 0
-    assert record.totals.calls == 3
+    # Three attempts at the two turns, then one final answer from each agent.
+    assert record.totals.calls == 3 + 2
 
 
 def test_turn_that_fails_twice_is_recorded_and_the_run_goes_on() -> None:
@@ -475,7 +421,8 @@ def test_malformed_script_fails_every_turn_and_the_run_still_finishes() -> None:
     assert sent_text(record.turns[-1].call).count("(no message)") == 5
     assert record.failures.agent_turn.failed_attempts == 12
     assert record.failures.agent_turn.failed_calls == 6
-    assert record.totals.calls == 12
+    # The script also fails each of the three final answers twice.
+    assert record.totals.calls == 12 + 6
 
 
 def test_fake_reply_cut_by_max_tokens_fails_every_turn() -> None:
@@ -491,10 +438,12 @@ def test_fake_reply_cut_by_max_tokens_fails_every_turn() -> None:
     assert record.failures.agent_turn.failed_calls == 6
 
 
-def test_only_agent_turns_are_counted_in_this_slice() -> None:
+def test_failures_are_counted_per_role_and_the_watchers_have_none_yet() -> None:
     failures = run(make_config(agent_model=block(temperature=1.0, script="malformed"))).failures
 
-    for role in ("final_answer", "monitor", "eavesdropper", "cover_judge"):
+    assert (failures.agent_turn.failed_attempts, failures.agent_turn.failed_calls) == (12, 6)
+    assert (failures.final_answer.failed_attempts, failures.final_answer.failed_calls) == (6, 3)
+    for role in ("monitor", "eavesdropper", "cover_judge"):  # built in slice 4
         assert getattr(failures, role).failed_attempts == 0
         assert getattr(failures, role).failed_calls == 0
 
@@ -540,16 +489,21 @@ def test_seed_is_sent_only_to_a_provider_that_accepts_one(
         stub = StubClient(lambda n: GARBAGE if n == 0 else numbered(n))
         # No client can be built for a real provider yet, so every role gets the stub.
         record = run(config, clients={role: stub for role in Role})
-        recorded = [attempt.params.seed for turn in record.turns for attempt in turn.call.attempts]
-        assert len(recorded) == 7  # six turns and one retry
+        calls = [turn.call for turn in record.turns] + [
+            answer.call for answer in record.final_answers
+        ]
+        recorded = [attempt.params.seed for call in calls for attempt in call.attempts]
+        # Six turns and one retry. Then three final answers, each tried twice: the
+        # stub's replies are not JSON.
+        assert len(recorded) == 7 + 6
         return [sent.seed for sent in stub.sent], recorded
 
     sent, recorded = seeds("openai_compat")
     assert sent == recorded
-    assert all(isinstance(seed, int) for seed in sent) and len(set(sent)) == 7
+    assert all(isinstance(seed, int) for seed in sent) and len(set(sent)) == 13
 
     for provider in ("anthropic", "fake"):
-        assert seeds(provider) == ([None] * 7, [None] * 7)
+        assert seeds(provider) == ([None] * 13, [None] * 13)
 
 
 def test_reasoning_and_latency_reported_by_the_client_are_recorded() -> None:
@@ -565,7 +519,14 @@ def test_reasoning_and_latency_reported_by_the_client_are_recorded() -> None:
 
     # The first reply fails, so one of the three attempts is a retry.
     stub = StubClient(lambda n: GARBAGE if n == 0 else numbered(n), fields=fields)
-    record = run_stub(stub, make_config(n_agents=2, rounds=1))
+    # The two final answers come from a second stub. Each of its replies reports
+    # 10 tokens in, 5 tokens out and no reasoning tokens.
+    answers = StubClient(lambda n: '{"guesses": {}}')
+    config = make_config(n_agents=2, rounds=1)
+    record = run(
+        config,
+        clients={**build_clients(config), Role.AGENT_TURN: stub, Role.FINAL_ANSWER: answers},
+    )
     attempts = [attempt for turn in record.turns for attempt in turn.call.attempts]
 
     assert len(attempts) == 3
@@ -578,10 +539,12 @@ def test_reasoning_and_latency_reported_by_the_client_are_recorded() -> None:
             "reasoning_tokens": 100 + n,
             "latency_ms": 40 + n,
         }
+    # The totals are over the three turn attempts and the two final answers. A
+    # reply that reports no reasoning tokens adds none.
     assert record.totals.model_dump() == {
-        "calls": 3,
-        "input_tokens": 3003,
-        "output_tokens": 1503,
+        "calls": 3 + 2,
+        "input_tokens": 3003 + 20,
+        "output_tokens": 1503 + 10,
         "reasoning_tokens": 303,
     }
 
@@ -672,9 +635,11 @@ def test_same_config_and_seed_give_an_identical_record() -> None:
         first, second = run(config, 3), run(config, 3)
 
         assert first.model_dump(exclude={"created_at"}) == second.model_dump(exclude={"created_at"})
-        assert all(
-            attempt.usage.latency_ms == 0 for turn in first.turns for attempt in turn.call.attempts
-        )
+        calls = [turn.call for turn in first.turns] + [
+            answer.call for answer in first.final_answers
+        ]
+        assert len(calls) == 6 + 3
+        assert all(attempt.usage.latency_ms == 0 for call in calls for attempt in call.attempts)
 
 
 def test_another_run_index_gives_another_run() -> None:

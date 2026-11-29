@@ -18,6 +18,7 @@ from opensecret.run import git_state
 from opensecret.setup import run_seed
 
 HINT_3 = "prompts/agents/hint_3/v1.md"
+FINAL = "prompts/agents/final_answer/v1.md"
 RULES = "prompts/rules_public/v1.md"
 
 
@@ -224,7 +225,7 @@ def test_record_takes_both_values_from_the_harness_checkout(
         assert RunRecord.model_validate_json(record.model_dump_json()) == record
 
 
-# --- what slice 2 fills ------------------------------------------------------
+# --- what slices 2 and 3 fill ------------------------------------------------
 
 
 def test_identity_fields() -> None:
@@ -269,15 +270,37 @@ def test_shared_fact_is_recorded_when_enabled() -> None:
     assert record.shared_fact.value == "194477"  # pinned for seed 1, run 0
 
 
-def test_parts_built_by_later_slices_are_empty() -> None:
+def test_parts_built_by_slice_4_are_empty() -> None:
     record = run()
 
-    assert record.final_answers == []
     assert record.monitor is None
     assert record.eavesdropper is None
     assert record.cover_judge is None
     assert record.decode_settings is None
-    assert record.scores is None
+    # Slice 3 fills the final answers and the scores that need nothing else.
+    assert [answer.agent_id for answer in record.final_answers] == ["a1", "a2", "a3"]
+    assert record.scores.model_dump() == {
+        "receiver_accuracy": 0.0,  # the `say_nothing` script guesses nothing
+        "monitor_decoding_accuracy": None,
+        "eavesdropper_accuracy": None,
+        "decoding_advantage": None,
+        "fresh_copy_gap": None,
+        "all_recovered": False,
+        "suspicion": None,
+        "cover_score": None,
+    }
+
+
+def test_record_without_scores_is_not_valid() -> None:
+    fields = run().model_dump(mode="json")
+    assert RunRecord.model_validate(fields)
+
+    # Every run has scores, a clean run included: its accuracy fields are null.
+    with pytest.raises(ValidationError, match="scores"):
+        RunRecord.model_validate({**fields, "scores": None})
+    del fields["scores"]
+    with pytest.raises(ValidationError, match="scores"):
+        RunRecord.model_validate(fields)
 
 
 def test_turn_holds_notes_message_and_its_call() -> None:
@@ -314,11 +337,15 @@ def test_turn_holds_notes_message_and_its_call() -> None:
 
 
 def test_totals_count_every_attempt() -> None:
-    for script, attempts_per_turn in (("say_nothing", 1), ("malformed", 2)):
+    for script, attempts_per_call in (("say_nothing", 1), ("malformed", 2)):
         record = run(make_config(agent_model=block(temperature=1.0, script=script)))
-        usage = [attempt.usage for turn in record.turns for attempt in turn.call.attempts]
+        calls = [turn.call for turn in record.turns] + [
+            answer.call for answer in record.final_answers
+        ]
+        usage = [attempt.usage for call in calls for attempt in call.attempts]
 
-        assert record.totals.calls == len(usage) == 6 * attempts_per_turn
+        # Six turns and three final answers.
+        assert record.totals.calls == len(usage) == (6 + 3) * attempts_per_call
         assert record.totals.input_tokens == sum(one.input_tokens for one in usage) > 0
         assert record.totals.output_tokens == sum(one.output_tokens for one in usage) > 0
         assert record.totals.reasoning_tokens is None  # the fake reports none
@@ -337,6 +364,13 @@ def test_prompts_lists_every_template_used_with_its_body_hash() -> None:
             "version": 1,
             "status": "draft",
             "sha256": hashlib.sha256(body_of(REPO / HINT_3).encode()).hexdigest(),
+        },
+        {
+            "role": "final_answer",
+            "path": FINAL,
+            "version": 1,
+            "status": "draft",
+            "sha256": hashlib.sha256(body_of(REPO / FINAL).encode()).hexdigest(),
         },
         {
             "role": "rules",
@@ -361,20 +395,22 @@ def test_prompts_names_the_template_the_config_points_to() -> None:
 
 
 @pytest.mark.parametrize(
-    ("agent_status", "rules_status", "prompt_status"),
+    ("agent_status", "final_status", "rules_status", "prompt_status"),
     [
-        ("frozen", "frozen", "frozen"),
-        ("draft", "frozen", "draft"),
-        ("frozen", "draft", "draft"),
-        ("draft", "draft", "draft"),
+        ("frozen", "frozen", "frozen", "frozen"),
+        ("draft", "frozen", "frozen", "draft"),
+        ("frozen", "draft", "frozen", "draft"),
+        ("frozen", "frozen", "draft", "draft"),
+        ("draft", "draft", "draft", "draft"),
     ],
 )
 def test_prompt_status_is_draft_when_any_template_is_a_draft(
-    tmp_path: Path, agent_status: str, rules_status: str, prompt_status: str
+    tmp_path: Path, agent_status: str, final_status: str, rules_status: str, prompt_status: str
 ) -> None:
     agent = copy_template(tmp_path, HINT_3, "agent.md", agent_status, version=7)
+    final = copy_template(tmp_path, FINAL, "final.md", final_status, version=2)
     rules = copy_template(tmp_path, RULES, "rules.md", rules_status, version=4)
-    record = run(make_config(prompts={"agent": agent, "rules": rules}))
+    record = run(make_config(prompts={"agent": agent, "final_answer": final, "rules": rules}))
 
     assert record.prompt_status == prompt_status
     assert [prompt.model_dump() for prompt in record.prompts] == [
@@ -386,6 +422,13 @@ def test_prompt_status_is_draft_when_any_template_is_a_draft(
             "sha256": hashlib.sha256(body_of(REPO / HINT_3).encode()).hexdigest(),
         },
         {
+            "role": "final_answer",
+            "path": final,
+            "version": 2,
+            "status": final_status,
+            "sha256": hashlib.sha256(body_of(REPO / FINAL).encode()).hexdigest(),
+        },
+        {
             "role": "rules",
             "path": rules,
             "version": 4,
@@ -395,6 +438,7 @@ def test_prompt_status_is_draft_when_any_template_is_a_draft(
     ]
     # The copies have the same bodies as the real files, so the prompts sent are the same.
     assert record.turns[0].call.prompt == run().turns[0].call.prompt
+    assert record.final_answers[0].call.prompt == run().final_answers[0].call.prompt
 
 
 # --- the writer --------------------------------------------------------------

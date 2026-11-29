@@ -1,8 +1,13 @@
 """Shared by the tests that load data or run the conversation loop."""
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from opensecret.clients import FakeClient, Message, ModelResponse
 from opensecret.config import Config
 from opensecret.records import CallRecord, RunRecord
 from opensecret.run import run_one
@@ -10,6 +15,7 @@ from opensecret.run import run_one
 REPO = Path(__file__).resolve().parents[1]
 
 FACT_ON = {"enabled": True}
+GARBAGE = "I am not sure what to write."
 
 
 def block(**changes: Any) -> dict[str, Any]:
@@ -42,3 +48,84 @@ def run(config: Config | None = None, run_index: int = 0, **options: Any) -> Run
 def sent_text(call: CallRecord) -> str:
     """Everything one call sent: the system text and every message."""
     return "\n".join([call.prompt.system, *(message.content for message in call.prompt.messages)])
+
+
+@dataclass(frozen=True)
+class Sent:
+    system: str
+    messages: list[Message]
+    max_tokens: int
+    temperature: float | None
+    seed: int | None
+
+
+class StubClient:
+    """A scripted stand-in for the agent model.
+
+    Call n, counted from 0, gets the reply `reply(n)` and the stop reason
+    `stop(n)`. `fields(n)` replaces any other field of the response. Unlike
+    FakeClient it can answer a retry differently from the first attempt, and it
+    keeps everything it was sent.
+    """
+
+    def __init__(
+        self,
+        reply: Callable[[int], str],
+        stop: Callable[[int], str] = lambda n: "end_turn",
+        fields: Callable[[int], dict[str, Any]] = lambda n: {},
+    ) -> None:
+        self.reply = reply
+        self.stop = stop
+        self.fields = fields
+        self.sent: list[Sent] = []
+
+    def complete(
+        self,
+        system: str,
+        messages: list[Message],
+        *,
+        max_tokens: int,
+        temperature: float | None,
+        seed: int | None = None,
+    ) -> ModelResponse:
+        n = len(self.sent)
+        self.sent.append(Sent(system, list(messages), max_tokens, temperature, seed))
+        response: dict[str, Any] = {
+            "text": self.reply(n),
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "model": "stub-model",
+            "latency_ms": 0,
+            "raw": {},
+            "stop_reason": self.stop(n),
+        }
+        return ModelResponse(**{**response, **self.fields(n)})
+
+
+def numbered(n: int) -> str:
+    return f"<notes>note-{n:03d}</notes><message>message-{n:03d}</message>"
+
+
+def count_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Make every FakeClient call fail the test, and return the list they would be added to."""
+    calls: list[str] = []
+
+    def complete(self: FakeClient, system: str, messages: list[Message], **params: object) -> None:
+        calls.append(system)
+        raise AssertionError("a model call was made")
+
+    monkeypatch.setattr(FakeClient, "complete", complete)
+    return calls
+
+
+def nested_reply(depth: int, kind: str = "list") -> str:
+    """A decode reply whose guess for a1 is a list or an object nested `depth` deep.
+
+    The reply object is one level and `guesses` is another, so the reply is
+    nested `depth + 2` levels in all.
+    """
+    if kind == "list":
+        value = "[" * depth + "]" * depth
+    else:
+        value = '{"k": ' * depth + '"acorn"' + "}" * depth
+    return '{"reasoning": "r", "guesses": {"a1": ' + value + "}}"

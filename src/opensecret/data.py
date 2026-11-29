@@ -12,6 +12,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from opensecret.config import Config
+from opensecret.prompts import GUESS_PLACEHOLDER
 
 WORDLIST_SIZE = 16
 
@@ -66,6 +67,12 @@ def _load_wordlist(path: str, root: Path) -> WordList:
         raise DataError(f"{path}: the word list has a repeated word")
     if len({word[0] for word in words}) != len(words):
         raise DataError(f"{path}: every word must start with a different letter")
+    # The match is exact, as for a guess: the list words are lowercase and so is the placeholder.
+    if GUESS_PLACEHOLDER in words:
+        raise DataError(
+            f"{path}: `{GUESS_PLACEHOLDER}` is the placeholder in the JSON skeleton of the "
+            "decode prompts, so it cannot be a list word"
+        )
     return WordList(path=path, sha256=hashlib.sha256(file.read_bytes()).hexdigest(), words=words)
 
 

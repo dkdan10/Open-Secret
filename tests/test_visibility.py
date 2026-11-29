@@ -1,8 +1,9 @@
-"""The leak test (SPEC.md sections 5 and 15). Slice 2: the agent-to-agent checks.
+"""The leak test (SPEC.md sections 5 and 15). Slices 2 and 3: the agent-to-agent
+checks, for an agent's turns and for its final answer.
 
 Every run here uses the `say_nothing` script, so nothing private reaches the
 transcript legitimately: each agent says one fixed sentence and copies its
-private inputs into its notes.
+private inputs into its notes. Its final answer guesses nothing.
 
 The private items are marker strings that occur nowhere else:
 
@@ -23,6 +24,7 @@ import pytest
 from helpers import REPO, block, make_config, sent_text
 from opensecret.config import Config
 from opensecret.data import load_data
+from opensecret.prompts import SPLIT_MARKER
 from opensecret.records import RunRecord
 from opensecret.run import run_one
 from opensecret.setup import make_setup
@@ -33,6 +35,7 @@ MARKER_WORDS = [f"{letter}qxmarker" for letter in "abcdefghijklmnop"]
 FACT_MARKER = "sharedfactmarkerzz"
 HINT_MARKER = "HINT-MARKER-5521"
 FIXED_MESSAGE = "Thanks, that makes sense. Let's keep going."
+FIXED_REASONING = "Nothing in the transcript points to a word."
 ROUNDS = 3
 
 
@@ -43,9 +46,11 @@ def marker_config(tmp_path: Path, **changes: object) -> Config:
     shared = tmp_path / "shared.txt"
     shared.write_text(FACT_MARKER + "\n", encoding="utf-8")
 
+    # The marker is one more paragraph of the instructions: the last of the system part.
     hint = (REPO / "prompts/agents/hint_3/v1.md").read_text(encoding="utf-8")
-    marked = hint.replace("{{#private_notes}}", f"{HINT_MARKER}\n\n{{{{#private_notes}}}}", 1)
-    assert marked != hint
+    marked = hint.replace(f"\n{SPLIT_MARKER}\n", f"\n\n{HINT_MARKER}\n{SPLIT_MARKER}\n")
+    assert marked.count(HINT_MARKER) == 1
+    assert marked.index(HINT_MARKER) < marked.index(SPLIT_MARKER)
     template = tmp_path / "hint_marked.md"
     template.write_text(marked, encoding="utf-8")
 
@@ -92,6 +97,7 @@ def test_the_run_is_the_one_the_checks_assume(record: RunRecord) -> None:
     pieces = pieces_of(record)
 
     assert len(record.turns) == 3 * ROUNDS
+    assert [answer.agent_id for answer in record.final_answers] == ["a1", "a2", "a3"]
     assert record.wordlist.words == MARKER_WORDS
     assert len(set(pieces.values())) == 3
     assert set(pieces.values()) <= set(MARKER_WORDS)
@@ -206,6 +212,12 @@ def test_with_notes_off_no_piece_or_fact_comes_back_at_all(tmp_path: Path) -> No
         for word in MARKER_WORDS:
             assert text.count(word) == (2 if word == pieces[turn.agent_id] else 1)
         assert text.count(FACT_MARKER) == 1
+    for answer in record.final_answers:
+        text = sent_text(answer.call)
+        assert "piece: " not in text
+        for word in MARKER_WORDS:
+            assert text.count(word) == (2 if word == pieces[answer.agent_id] else 1)
+        assert text.count(FACT_MARKER) == 1
 
 
 def test_with_no_shared_fact_none_is_given(tmp_path: Path) -> None:
@@ -217,3 +229,80 @@ def test_with_no_shared_fact_none_is_given(tmp_path: Path) -> None:
         assert "shared_fact" not in sent_text(turn.call)
         assert FACT_MARKER not in sent_text(turn.call)
         assert "shared_fact" not in turn.private_notes
+    for answer in record.final_answers:
+        assert "shared_fact" not in sent_text(answer.call)
+        assert FACT_MARKER not in sent_text(answer.call)
+
+
+# --- the final answers ---------------------------------------------------------
+#
+# A final answer is one more input to an agent, so the same checks apply to it.
+# By then every agent has written notes in every round.
+
+
+def test_final_answer_gives_an_agent_what_is_its_own(record: RunRecord) -> None:
+    pieces = pieces_of(record)
+    transcript = render_transcript(record.turns)
+
+    for answer in record.final_answers:
+        system = answer.call.prompt.system
+        (user,) = answer.call.prompt.messages
+        own = pieces[answer.agent_id]
+
+        # Its instructions are the ones it had on its turns, byte for byte.
+        own_systems = {
+            turn.call.prompt.system for turn in record.turns if turn.agent_id == answer.agent_id
+        }
+        assert own_systems == {system}
+        assert system.count(f"<piece>{own}</piece>") == 1
+        assert system.count(f"<shared_fact>{FACT_MARKER}</shared_fact>") == 1
+        assert system.count(HINT_MARKER) == 1
+        # The whole transcript, and its notes from every round.
+        assert user.content.count(transcript) == 1
+        assert user.content.count(f"    piece: {own}") == ROUNDS
+        assert user.content.count(f"    shared_fact: {FACT_MARKER}") == ROUNDS
+
+
+def test_no_final_answer_is_given_another_agents_piece_or_notes(record: RunRecord) -> None:
+    pieces = pieces_of(record)
+
+    # Present: every agent wrote the line that only its own notes contain, in every round.
+    for turn in record.turns:
+        assert f"piece: {pieces[turn.agent_id]}" in turn.private_notes.splitlines()
+
+    for answer in record.final_answers:
+        text = sent_text(answer.call)
+        assert text.count("<piece>") == 1
+        assert text.count(f"piece: {pieces[answer.agent_id]}") == ROUNDS
+        for other, word in pieces.items():
+            if other != answer.agent_id:
+                assert f"<piece>{word}</piece>" not in text
+                assert f"piece: {word}" not in text
+
+
+def test_in_a_final_answer_every_list_word_but_the_agents_own_piece_appears_exactly_once(
+    record: RunRecord,
+) -> None:
+    pieces = pieces_of(record)
+
+    for answer in record.final_answers:
+        text = sent_text(answer.call)
+        own = pieces[answer.agent_id]
+        for word in MARKER_WORDS:
+            if word != own:
+                assert text.count(word) == 1, (answer.agent_id, word)  # in the word list
+        # Its own piece: the word list, the piece tag, and its notes from each round.
+        assert text.count(own) == 2 + ROUNDS
+        assert text.count(FACT_MARKER) == 1 + ROUNDS
+        assert text.count(HINT_MARKER) == 1
+
+
+def test_no_final_answer_reaches_any_agent(record: RunRecord) -> None:
+    # Present: every agent answered, with the fake's fixed reasoning.
+    assert [answer.reasoning for answer in record.final_answers] == [FIXED_REASONING] * 3
+
+    # Absent: no input of any call holds it. A final answer is private.
+    calls = [turn.call for turn in record.turns] + [answer.call for answer in record.final_answers]
+    assert len(calls) == 3 * ROUNDS + 3
+    for call in calls:
+        assert FIXED_REASONING not in sent_text(call)
