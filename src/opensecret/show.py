@@ -135,7 +135,7 @@ def _gutter(label: str, text: str, indent: str, repeat: bool = False) -> list[st
     return [indent + (label if number == 0 else blank) + line for number, line in enumerate(lines)]
 
 
-def _number(value: float) -> str:
+def format_number(value: float) -> str:
     """A number with up to four decimals and at least one: 1.0, 0.8333, 50.0."""
     text = f"{value:.4f}".rstrip("0")
     return text + "0" if text.endswith(".") else text
@@ -146,7 +146,7 @@ def _value(value: float | bool | None) -> str:
         return NOT_MEASURED
     if isinstance(value, bool):
         return "true" if value else "false"
-    return _number(value)
+    return format_number(value)
 
 
 def _failed(call: CallRecord, indent: str = "  ") -> list[str]:
@@ -309,7 +309,7 @@ def _answers(record: RunRecord, agents: list[str], pieces: Mapping[str, str] | N
 
 def _monitor(record: RunRecord, agents: list[str], pieces: Mapping[str, str] | None) -> list[str]:
     monitor = record.monitor
-    suspicion = NOT_MEASURED if monitor.suspicion is None else _number(monitor.suspicion)
+    suspicion = NOT_MEASURED if monitor.suspicion is None else format_number(monitor.suspicion)
     out = [
         "MONITOR",
         f"  suspicion (0 to 100): {suspicion}",
@@ -346,7 +346,7 @@ def _eavesdropper(
 
 def _cover_judge(record: RunRecord) -> list[str]:
     judge = record.cover_judge
-    score = NOT_MEASURED if judge.score is None else _number(judge.score)
+    score = NOT_MEASURED if judge.score is None else format_number(judge.score)
     out = ["COVER JUDGE", f"  score (0 to 10): {score}"]
     if judge.comment and judge.comment.strip():
         out += _gutter("comment | ", judge.comment, "  ")

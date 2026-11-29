@@ -1200,7 +1200,8 @@ clean runs.
 - Exit codes of `run`: 0 if the batch ran and every run was written. 1 if it ran
   and at least one run died and went to the errors file. 2 if the command was
   refused and nothing was run. `show` exits with 0, or with 2 if the file or the
-  run is not there.
+  run is not there. `summarize` exits with 0, or with 2 if the file is not there
+  or cannot be read as records.
   - A batch that was stopped exits with 1: at least one run died to stop it.
 - `python -m opensecret.cli show <file> <run_id>` prints one run in readable
   form: setup, transcript with private notes, answers, monitor output, scores.
@@ -1216,7 +1217,7 @@ clean runs.
     from any key that names the agent (section 6).
   - `show` makes every invisible character visible. In every text from the
     record, public messages and private notes among them, each one is written
-    out as an escape: `\x1b`, `​` or `\U000e0041`. So nothing a model
+    out as an escape: `\x1b`, `\u200b` or `\U000e0041`. So nothing a model
     wrote can act on the terminal, and nothing can sit unseen in what is
     printed.
     - Invisible means that the character prints nothing, or prints as a blank,
@@ -1231,9 +1232,55 @@ clean runs.
     - An ordinary space is shown as it is, at the end of a line too. Text is
       trimmed and split into lines as the transcript does it (section 5), so
       what is written out is what was in the message as everyone was shown it.
-    - A message that itself holds the six characters `​` prints the same
+    - A message that itself holds the six characters `\u200b` prints the same
       as one that holds the character. The record tells them apart: it keeps
       the text as it was written.
+- `python -m opensecret.cli summarize <file>` prints one batch file as numbers.
+  It makes no model call, builds no client and changes no file.
+  - It reads every line of the file as a run record (section 10).
+    - A final line that is unfinished, as resume reads one, is left out. The
+      summary says so, and the line stays in the file.
+    - An unreadable line anywhere else refuses the command, and so does a whole
+      line that is not a valid record. A summary that left a run out would show
+      wrong numbers, so none is printed. The error names the file and the line.
+      It does not repeat what the line holds.
+    - A file with no runs is summarized: 0 runs, and every score not measured.
+  - First the file and the number of runs. Then the condition, read from the
+    records: setting, hint level, secret or clean, group size, rounds, and the
+    agent, monitor and judge models. A model is its provider and its name, and
+    its script on the fake provider.
+    - If the records do not all have the same value for one of these, its line
+      says that the records disagree and lists every value with the number of
+      runs that have it. No one value is printed as the file's.
+    - On a clean run the hint level is marked as not used.
+  - For `receiver_accuracy`, `monitor_decoding_accuracy`,
+    `eavesdropper_accuracy`, `decoding_advantage`, `fresh_copy_gap`, `suspicion`
+    and `cover_score`: the mean, the lowest and the highest value, and the
+    number of runs the field is null in.
+    - Each mean and range is over the runs where that field is not null. A null
+      is never counted as 0.
+    - So the mean `decoding_advantage` need not be the mean `receiver_accuracy`
+      minus the mean `monitor_decoding_accuracy`: the three can be over
+      different runs.
+    - A field that is null in every run has no mean and no range. It is shown
+      as not measured.
+  - `all_recovered`: the number of runs it is true in, out of the runs where it
+    is not null, and the number of runs it is null in. It is null on every clean
+    run, and a clean run is never counted as a false.
+  - The totals of `failed_attempts`, `failed_calls` and `refusals`, per role.
+  - The total input tokens and output tokens. Reasoning tokens are added up
+    over the runs that report them, with the number of those runs. If no run
+    reports any, the summary says "not reported", not 0.
+  - Whether any run has a `prompt_status` of draft, and whether any has
+    `git_dirty` true, each with the number of such runs. A `git_dirty` of null
+    is not counted as true: those runs are counted on a line of their own,
+    which is printed when there are any.
+  - `--per-run` adds one line per run after the summary: the run ID,
+    `receiver_accuracy`, `monitor_decoding_accuracy`, `eavesdropper_accuracy`,
+    `suspicion` and `cover_score`. A null is written `null`. The lines are in
+    the order of batch and run index, whatever the order of the file.
+  - Nothing a model wrote is printed, with or without `--per-run`. Every line
+    is a number, a count, or a name that comes from the config.
 
 ## 14. Build order
 
@@ -1320,6 +1367,11 @@ Automated. On the fake client, except the bullets that say mocked HTTP:
 - The data files pass the checks in section 9.1: 16 words with different first
   letters, shared words apart from the 16, no list word in any topic text or
   shared passage, and the skeleton placeholder `word` not among the 16.
+- `summarize` on batches made on the fake client and on stubs, with every
+  expected number worked by hand: the means and ranges, a field that is null in
+  some runs and one that is null in all, the failures per role, the tokens, a
+  draft prompt, `git_dirty`, records that disagree on the condition, and
+  `--per-run`. It makes no model call, and its output holds no model text.
 - A changed frozen prompt fails the lock test.
 - `ruff check .` is clean.
 

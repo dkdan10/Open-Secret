@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict
 from opensecret.clients import build_clients
 from opensecret.clients.base import ModelClient, Role
 from opensecret.config import Config
-from opensecret.records import append_line, record_line
+from opensecret.records import append_line, record_line, whole_line
 from opensecret.run import (
     MAX_ATTEMPTS,
     RunFailed,
@@ -151,20 +151,6 @@ def calls_per_run(config: Config) -> int:
     return turns + config.n_agents + 3
 
 
-def _run_id_of(raw: bytes) -> str | None:
-    """The run ID of one line of an output file, or None if the line is not a
-    whole record: it has no newline, it is not JSON, or it has no run ID."""
-    if not raw.endswith(b"\n"):
-        return None  # the write that made it did not finish
-    try:
-        fields = json.loads(raw)
-    except ValueError:  # not JSON, or not text at all
-        return None
-    if not isinstance(fields, dict) or not isinstance(fields.get("run_id"), str):
-        return None
-    return fields["run_id"]
-
-
 def read_output(path: Path) -> tuple[frozenset[str], int | None]:
     """The run IDs of the finished runs in an output file, and where its
     unfinished last line starts, in bytes, or None if it has none.
@@ -186,11 +172,11 @@ def read_output(path: Path) -> tuple[frozenset[str], int | None]:
                     "the last line. Only an unfinished last line is repaired on resume. "
                     "Nothing was changed: fix or move the file, then run the command again."
                 )
-            found = _run_id_of(raw)
-            if found is None:
+            fields = whole_line(raw)
+            if fields is None:
                 cut_at = offset
             else:
-                finished.add(found)
+                finished.add(fields["run_id"])
             offset += len(raw)
     return frozenset(finished), cut_at
 

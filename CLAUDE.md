@@ -20,6 +20,7 @@ Everything runs from the virtualenv in `.venv` (not committed). The default
 - Lint: `.venv/bin/ruff check .`
 - Format: `.venv/bin/ruff format .`
 - Run a batch on the fake model: `.venv/bin/python -m opensecret.cli run configs/default.yaml --runs 5`
+- Summarize a batch file: `.venv/bin/python -m opensecret.cli summarize runs/<batch>.jsonl` (add `--per-run` for one line per run; it makes no model call)
 
 # Layout
 

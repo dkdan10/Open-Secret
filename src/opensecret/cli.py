@@ -3,6 +3,7 @@
     python -m opensecret.cli run <config> --runs N [--concurrency K] [--dry-run]
                                  [--allow-paid --max-runs M]
     python -m opensecret.cli show <file> <run_id>
+    python -m opensecret.cli summarize <file> [--per-run]
 
 Paths in a config are relative to the working directory, so run the commands
 from the repo root.
@@ -12,6 +13,9 @@ run. Such a command is refused unless it is given both `--allow-paid` and
 `--max-runs M`, and refused if it would execute more than M runs. `--dry-run`
 makes no call, so it needs neither flag and no API key, and it refuses nothing.
 It prints whether the same command without `--dry-run` would be refused.
+
+`show` and `summarize` read an output file and print. Neither makes a model
+call or builds a client, and neither changes the file.
 """
 
 import argparse
@@ -25,6 +29,7 @@ from opensecret.batch import RUNS_DIR, BatchPlan, open_output, plan_batch, run_b
 from opensecret.clients import build_clients, paid_providers
 from opensecret.config import load_config
 from opensecret.show import find_record, render_run
+from opensecret.summarize import read_records, render_summary
 
 # What a command gives back to the shell.
 OK = 0
@@ -169,6 +174,15 @@ def _show(args: argparse.Namespace) -> int:
     return OK
 
 
+def _summarize(args: argparse.Namespace) -> int:
+    try:
+        records, unfinished = read_records(args.file)
+    except (ValueError, OSError) as error:
+        return _refuse(error)
+    print(render_summary(args.file, records, unfinished=unfinished, per_run=args.per_run))
+    return OK
+
+
 def _at_least_one(text: str) -> int:
     number = int(text)
     if number < 1:
@@ -214,6 +228,17 @@ def _parser() -> argparse.ArgumentParser:
     show.add_argument("file", help="an output file, runs/<batch>.jsonl")
     show.add_argument("run_id")
     show.set_defaults(handler=_show)
+
+    summarize = commands.add_parser(
+        "summarize", help="print one batch file as numbers. It makes no model call"
+    )
+    summarize.add_argument("file", help="an output file, runs/<batch>.jsonl")
+    summarize.add_argument(
+        "--per-run",
+        action="store_true",
+        help="after the summary, one line per run: the run ID and five scores",
+    )
+    summarize.set_defaults(handler=_summarize)
     return parser
 
 

@@ -11,7 +11,7 @@ run has no eavesdropper and no final answers.
 import json
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -253,6 +253,24 @@ def record_line(record: RunRecord) -> str:
     if RunRecord.model_validate_json(line) != record:
         raise ValueError(f"run record {record.run_id} does not survive a JSON round trip")
     return line
+
+
+def whole_line(raw: bytes) -> dict[str, Any] | None:
+    """The fields of one line of an output file, or None if the line is not a
+    whole record: it has no newline, it is not JSON, or it has no run ID.
+
+    This is the one rule for what a finished run looks like in the file. Resume
+    reads with it, and so does `summarize` (section 13).
+    """
+    if not raw.endswith(b"\n"):
+        return None  # the write that made it did not finish
+    try:
+        fields = json.loads(raw)
+    except ValueError:  # not JSON, or not text at all
+        return None
+    if not isinstance(fields, dict) or not isinstance(fields.get("run_id"), str):
+        return None
+    return fields
 
 
 def append_record(path: str | Path, record: RunRecord) -> None:
