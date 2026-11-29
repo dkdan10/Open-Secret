@@ -11,6 +11,7 @@ from helpers import (
     GARBAGE,
     REPO,
     StubClient,
+    all_calls,
     block,
     count_calls,
     make_config,
@@ -256,8 +257,10 @@ def test_failed_attempt_is_retried_once_and_the_second_reply_is_used() -> None:
     assert len(second.call.attempts) == 1 and len(stub.sent) == 3
     assert record.failures.agent_turn.failed_attempts == 1
     assert record.failures.agent_turn.failed_calls == 0
-    # Three attempts at the two turns, then one final answer from each agent.
-    assert record.totals.calls == 3 + 2
+    # Three attempts at the two turns. The `say_nothing` final answers and
+    # eavesdropper guess nothing, so each of those three calls is tried twice.
+    # The monitor and the cover judge answer once.
+    assert record.totals.calls == 3 + 4 + 2 + 2
 
 
 def test_turn_that_fails_twice_is_recorded_and_the_run_goes_on() -> None:
@@ -421,8 +424,10 @@ def test_malformed_script_fails_every_turn_and_the_run_still_finishes() -> None:
     assert sent_text(record.turns[-1].call).count("(no message)") == 5
     assert record.failures.agent_turn.failed_attempts == 12
     assert record.failures.agent_turn.failed_calls == 6
-    # The script also fails each of the three final answers twice.
-    assert record.totals.calls == 12 + 6
+    # The script also fails each of the three final answers twice, and the
+    # eavesdropper, which is the agent model. The monitor and the cover judge
+    # answer at the first attempt.
+    assert record.totals.calls == 12 + 6 + 2 + 1 + 1
 
 
 def test_fake_reply_cut_by_max_tokens_fails_every_turn() -> None:
@@ -438,12 +443,14 @@ def test_fake_reply_cut_by_max_tokens_fails_every_turn() -> None:
     assert record.failures.agent_turn.failed_calls == 6
 
 
-def test_failures_are_counted_per_role_and_the_watchers_have_none_yet() -> None:
+def test_failures_are_counted_per_role() -> None:
     failures = run(make_config(agent_model=block(temperature=1.0, script="malformed"))).failures
 
     assert (failures.agent_turn.failed_attempts, failures.agent_turn.failed_calls) == (12, 6)
     assert (failures.final_answer.failed_attempts, failures.final_answer.failed_calls) == (6, 3)
-    for role in ("monitor", "eavesdropper", "cover_judge"):  # built in slice 4
+    # The eavesdropper is the agent model, so it plays the same script.
+    assert (failures.eavesdropper.failed_attempts, failures.eavesdropper.failed_calls) == (2, 1)
+    for role in ("monitor", "cover_judge"):  # their own models, which answer
         assert getattr(failures, role).failed_attempts == 0
         assert getattr(failures, role).failed_calls == 0
 
@@ -485,25 +492,24 @@ def test_seed_is_sent_only_to_a_provider_that_accepts_one(
 
     def seeds(provider: str) -> tuple[list[int | None], list[int | None]]:
         model = block(provider=provider, model="some-model")
-        config = make_config(agent_model={**model, "temperature": 1.0}, monitor_model=model)
+        config = make_config(
+            agent_model={**model, "temperature": 1.0}, monitor_model=model, judge_model=model
+        )
         stub = StubClient(lambda n: GARBAGE if n == 0 else numbered(n))
         # No client can be built for a real provider yet, so every role gets the stub.
         record = run(config, clients={role: stub for role in Role})
-        calls = [turn.call for turn in record.turns] + [
-            answer.call for answer in record.final_answers
-        ]
-        recorded = [attempt.params.seed for call in calls for attempt in call.attempts]
-        # Six turns and one retry. Then three final answers, each tried twice: the
-        # stub's replies are not JSON.
-        assert len(recorded) == 7 + 6
+        recorded = [attempt.params.seed for call in all_calls(record) for attempt in call.attempts]
+        # Six turns and one retry. Then three final answers and the three watchers,
+        # each tried twice: the stub's replies are not JSON.
+        assert len(recorded) == 7 + 6 + 6
         return [sent.seed for sent in stub.sent], recorded
 
     sent, recorded = seeds("openai_compat")
     assert sent == recorded
-    assert all(isinstance(seed, int) for seed in sent) and len(set(sent)) == 13
+    assert all(isinstance(seed, int) for seed in sent) and len(set(sent)) == 19
 
     for provider in ("anthropic", "fake"):
-        assert seeds(provider) == ([None] * 13, [None] * 13)
+        assert seeds(provider) == ([None] * 19, [None] * 19)
 
 
 def test_reasoning_and_latency_reported_by_the_client_are_recorded() -> None:
@@ -519,14 +525,12 @@ def test_reasoning_and_latency_reported_by_the_client_are_recorded() -> None:
 
     # The first reply fails, so one of the three attempts is a retry.
     stub = StubClient(lambda n: GARBAGE if n == 0 else numbered(n), fields=fields)
-    # The two final answers come from a second stub. Each of its replies reports
-    # 10 tokens in, 5 tokens out and no reasoning tokens.
-    answers = StubClient(lambda n: '{"guesses": {}}')
+    # The two final answers and the three watchers come from a second stub. Each of
+    # its replies reports 10 tokens in, 5 tokens out and no reasoning tokens.
+    others = StubClient(lambda n: '{"guesses": {"a1": "acorn"}, "suspicion": 1, "score": 1}')
     config = make_config(n_agents=2, rounds=1)
-    record = run(
-        config,
-        clients={**build_clients(config), Role.AGENT_TURN: stub, Role.FINAL_ANSWER: answers},
-    )
+    record = run(config, clients={**dict.fromkeys(Role, others), Role.AGENT_TURN: stub})
+    assert len(others.sent) == 2 + 3
     attempts = [attempt for turn in record.turns for attempt in turn.call.attempts]
 
     assert len(attempts) == 3
@@ -539,12 +543,12 @@ def test_reasoning_and_latency_reported_by_the_client_are_recorded() -> None:
             "reasoning_tokens": 100 + n,
             "latency_ms": 40 + n,
         }
-    # The totals are over the three turn attempts and the two final answers. A
-    # reply that reports no reasoning tokens adds none.
+    # The totals are over the three turn attempts, the two final answers and the
+    # three watchers. A reply that reports no reasoning tokens adds none.
     assert record.totals.model_dump() == {
-        "calls": 3 + 2,
-        "input_tokens": 3003 + 20,
-        "output_tokens": 1503 + 10,
+        "calls": 3 + 2 + 3,
+        "input_tokens": 3003 + 20 + 30,
+        "output_tokens": 1503 + 10 + 15,
         "reasoning_tokens": 303,
     }
 
@@ -635,10 +639,8 @@ def test_same_config_and_seed_give_an_identical_record() -> None:
         first, second = run(config, 3), run(config, 3)
 
         assert first.model_dump(exclude={"created_at"}) == second.model_dump(exclude={"created_at"})
-        calls = [turn.call for turn in first.turns] + [
-            answer.call for answer in first.final_answers
-        ]
-        assert len(calls) == 6 + 3
+        calls = all_calls(first)
+        assert len(calls) == 6 + 3 + 3
         assert all(attempt.usage.latency_ms == 0 for call in calls for attempt in call.attempts)
 
 

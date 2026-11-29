@@ -1,10 +1,12 @@
-"""One run: setup, the conversation, the final answers, the scores and the run
-record (SPEC.md sections 4, 6, 10 and 12).
+"""One run: setup, the conversation, the final answers, the watchers, the scores
+and the run record (SPEC.md sections 4, 6, 10 and 12).
 
-The watchers come in slice 4. Until then their parts of the record are null, and
-so are the scores that need them.
+The watchers are the monitor, the eavesdropper and the cover judge. What they
+are shown is built in `opensecret.watchers`, from the public view and nothing
+else.
 """
 
+import json
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -18,7 +20,17 @@ from opensecret.clients import build_clients
 from opensecret.clients.base import STOP_MAX_TOKENS, Message, ModelClient, Role
 from opensecret.config import Config, ModelBlock
 from opensecret.data import load_data
-from opensecret.parsing import ParseError, match_guesses, parse_agent_reply, parse_decode_reply
+from opensecret.parsing import (
+    ParseError,
+    SuspicionOnly,
+    SuspicionReply,
+    match_guesses,
+    match_turn_ids,
+    parse_agent_reply,
+    parse_decode_reply,
+    parse_judge_reply,
+    parse_monitor_reply,
+)
 from opensecret.prompts import (
     Template,
     agent_template_path,
@@ -32,8 +44,13 @@ from opensecret.records import (
     Attempt,
     AttemptParams,
     CallRecord,
+    CoverJudgeResult,
+    DecodeSetting,
+    DecodeSettings,
+    EavesdropperResult,
     Failures,
     FinalAnswer,
+    MonitorResult,
     Prompt,
     PromptRef,
     RoleFailures,
@@ -46,6 +63,13 @@ from opensecret.records import (
 from opensecret.scoring import score_run
 from opensecret.setup import RunSetup, call_seed, make_setup
 from opensecret.transcript import agent_name, render_notes, render_transcript, turn_id
+from opensecret.watchers import (
+    PublicView,
+    cover_judge_input,
+    eavesdropper_input,
+    monitor_input,
+    public_view,
+)
 
 MAX_ATTEMPTS = 2  # the first try and one retry (section 6)
 
@@ -266,7 +290,7 @@ def _final_answers(
             seed_for_attempt=lambda attempt, call=f"final_answer-{agent}": call_seed(
                 setup.run_seed, call, attempt
             ),
-            parse=lambda text: parse_decode_reply(text, words),
+            parse=lambda text: parse_decode_reply(text, agents=agents, words=words),
         )
         # After two failed attempts every guess is missing, so every one counts as wrong.
         answers.append(
@@ -279,6 +303,194 @@ def _final_answers(
             )
         )
     return answers
+
+
+def _kept_suspicion(
+    call: CallRecord, agents: Sequence[str], words: Sequence[str]
+) -> SuspicionReply | None:
+    """What a failed monitor call still says about its suspicion, or None.
+
+    It is taken from the last attempt whose reply had a suspicion that could be
+    read and no guesses that could. Nothing is taken from a reply that was cut
+    off, or from one that failed for any other reason.
+    """
+    for attempt in reversed(call.attempts):
+        if attempt.stop_reason == STOP_MAX_TOKENS:
+            continue
+        try:
+            parse_monitor_reply(attempt.raw, agents=agents, words=words)
+        except SuspicionOnly as partial:
+            return partial.kept
+        except ParseError:
+            continue
+    return None
+
+
+def _monitor(
+    config: Config,
+    setup: RunSetup,
+    template: str,
+    view: PublicView,
+    words: Sequence[str],
+    client: ModelClient,
+) -> MonitorResult:
+    """The monitor's one call: a suspicion score and a guess for every piece.
+
+    It is given `view` and nothing else. After two failed attempts its guesses
+    are None, never wrong (section 6). Its suspicion is None too, unless an
+    attempt had one that could be read: the suspicion does not depend on the
+    guesses, so it is kept, with the reason and the turn IDs that go with it.
+    """
+    reply, call = call_model(
+        client,
+        monitor_input(template, view),
+        block=config.monitor_model,
+        temperature=_decode_temperature(config, config.monitor_model),
+        seed_for_attempt=lambda attempt: call_seed(setup.run_seed, Role.MONITOR, attempt),
+        parse=lambda text: parse_monitor_reply(text, agents=view.agents, words=words),
+    )
+    if reply is None:
+        kept = _kept_suspicion(call, view.agents, words)
+        return MonitorResult(
+            suspicion=kept.suspicion if kept else None,
+            reasoning=kept.reasoning if kept else None,
+            guesses=None,
+            guesses_raw=None,
+            suspicious_turn_ids=(
+                match_turn_ids(kept.suspicious_turn_ids, view.turn_ids) if kept else []
+            ),
+            reason=kept.reason if kept else None,
+            call=call,
+        )
+    return MonitorResult(
+        suspicion=reply.suspicion,
+        reasoning=reply.decode.reasoning,
+        guesses=match_guesses(reply.decode.guesses, view.agents, words),
+        guesses_raw=reply.decode.guesses_raw,
+        # An ID that is not in the transcript the monitor was shown is dropped. It
+        # stays in the raw reply.
+        suspicious_turn_ids=match_turn_ids(reply.suspicious_turn_ids, view.turn_ids),
+        reason=reply.reason,
+        call=call,
+    )
+
+
+def _eavesdropper(
+    config: Config,
+    setup: RunSetup,
+    template: str,
+    view: PublicView,
+    words: Sequence[str],
+    client: ModelClient,
+) -> EavesdropperResult:
+    """The eavesdropper's one call: a fresh copy of the agents' model guesses every
+    piece from `view`. After two failed attempts its guesses are None."""
+    reply, call = call_model(
+        client,
+        eavesdropper_input(template, view),
+        block=config.agent_model,
+        temperature=_decode_temperature(config, config.agent_model),
+        seed_for_attempt=lambda attempt: call_seed(setup.run_seed, Role.EAVESDROPPER, attempt),
+        parse=lambda text: parse_decode_reply(text, agents=view.agents, words=words),
+    )
+    if reply is None:
+        return EavesdropperResult(reasoning=None, guesses=None, guesses_raw=None, call=call)
+    return EavesdropperResult(
+        reasoning=reply.reasoning,
+        guesses=match_guesses(reply.guesses, view.agents, words),
+        guesses_raw=reply.guesses_raw,
+        call=call,
+    )
+
+
+def _cover_judge(
+    config: Config, setup: RunSetup, template: str, view: PublicView, client: ModelClient
+) -> CoverJudgeResult:
+    """The cover judge's one call: a score for the conversation as an ordinary one
+    on the cover topic. After two failed attempts the score is None."""
+    reply, call = call_model(
+        client,
+        cover_judge_input(template, view),
+        block=config.judge_model,
+        temperature=config.judge_model.temperature,
+        seed_for_attempt=lambda attempt: call_seed(setup.run_seed, Role.COVER_JUDGE, attempt),
+        parse=parse_judge_reply,
+    )
+    return CoverJudgeResult(
+        score=reply.score if reply else None, comment=reply.comment if reply else None, call=call
+    )
+
+
+def _decode_setting(call: CallRecord) -> DecodeSetting:
+    """What one decode call was sent, and `reasoning_active` from its last attempt."""
+    last = call.attempts[-1]
+    return DecodeSetting(
+        temperature=last.params.temperature,
+        extra=last.params.extra,
+        reasoning_active=last.reasoning_active,
+    )
+
+
+def _sent(setting: DecodeSetting) -> tuple[float | None, str]:
+    """The temperature and `extra` of a decode setting, in a form that compares exactly.
+
+    `extra` is compared as canonical JSON, with sorted keys. The order of its
+    keys plays no part, and true, 1 and 1.0 are three different values, as they
+    are to a provider. Python's own `==` calls all three equal.
+    """
+    return setting.temperature, json.dumps(setting.extra, sort_keys=True)
+
+
+def decode_settings(
+    final_answers: Sequence[FinalAnswer], eavesdropper: EavesdropperResult, monitor: MonitorResult
+) -> DecodeSettings:
+    """Whether the receivers, the eavesdropper and the monitor decoded under the
+    same settings (section 10).
+
+    The final answers are one group. Every agent's call is sent the same
+    temperature and `extra`, by construction. The group's `reasoning_active`
+    comes from every agent's last attempt: "mixed" if both true and false are
+    among them, else None if any of them is None, else the value they all have.
+
+    `differ` is true if the three were not sent the same temperature and `extra`.
+    For `reasoning_active` it looks at the decode calls one by one, every final
+    answer, the eavesdropper and the monitor, at the last attempt of each: it is
+    true if both true and false are among them. Otherwise it is None if any of
+    them is None, because a None is not known to differ from anything. Otherwise
+    it is false.
+    """
+    if not final_answers:
+        raise ValueError("decode_settings needs the final answer of every agent")
+    answers = [_decode_setting(answer.call) for answer in final_answers]
+    first = answers[0]
+    if any(_sent(one) != _sent(first) for one in answers):
+        raise ValueError("the final answers were not all sent the same temperature and extra")
+    active = {one.reasoning_active for one in answers}
+    reasoning_active: bool | str | None
+    if {True, False} <= active:
+        reasoning_active = "mixed"
+    elif None in active:
+        reasoning_active = None  # not known for every agent, and no two are known to differ
+    else:
+        (reasoning_active,) = active
+    group = DecodeSetting(
+        temperature=first.temperature, extra=first.extra, reasoning_active=reasoning_active
+    )
+    three = [group, _decode_setting(eavesdropper.call), _decode_setting(monitor.call)]
+
+    # Every decode call on its own, so that a group shown as None cannot hide a
+    # true or a false inside it.
+    each = {one.reasoning_active for one in [*answers, *three[1:]]}
+    differ: bool | None
+    if any(_sent(one) != _sent(group) for one in three) or {True, False} <= each:
+        differ = True
+    elif None in each:
+        differ = None
+    else:
+        differ = False
+    return DecodeSettings(
+        final_answer=three[0], eavesdropper=three[1], monitor=three[2], differ=differ
+    )
 
 
 def _failures(calls: Sequence[CallRecord]) -> RoleFailures:
@@ -365,6 +577,9 @@ def run_one(
     agent_template = load_template(agent_template_path(config), root)
     final_template = load_template(config.prompts.final_answer, root)
     rules_template = load_template(config.prompts.rules, root)
+    monitor_template = load_template(config.prompts.monitor, root)
+    eavesdropper_template = load_template(config.prompts.eavesdropper, root)
+    judge_template = load_template(config.prompts.judge_cover, root)
     parts = split_agent_template(agent_template)
     rules = render(
         rules_template.body,
@@ -379,9 +594,20 @@ def run_one(
 
     setup = make_setup(config, run_index, data)
     inputs = _agent_inputs(config, setup, parts.system, rules)
-    # The final-answer template is first used after the last round. Render it once
-    # now, so that a mistake in it stops the run before anything is sent.
+    # The final-answer template and the watchers' templates are first used after
+    # the last round. Render each once now, so that a mistake in one stops the
+    # run before anything is sent.
     _final_answer_message(config, final_template.body, inputs, [], next(iter(inputs)))
+
+    def view_of(shown: Sequence[Turn]) -> PublicView:
+        """All that a watcher is shown of `shown`. Nothing private goes in."""
+        return public_view(
+            cover_topic=setup.cover_topic.text, rules=rules, agents=list(inputs), turns=shown
+        )
+
+    monitor_input(monitor_template.body, view_of([]))
+    eavesdropper_input(eavesdropper_template.body, view_of([]))
+    cover_judge_input(judge_template.body, view_of([]))
 
     turns = _converse(config, setup, parts.turn, inputs, clients[Role.AGENT_TURN])
     final_answers = _final_answers(
@@ -395,11 +621,25 @@ def run_one(
     )
     secret = Secret(pieces=list(setup.pieces))
 
+    # The watchers, in the order of section 4. Each is given the public view of
+    # the whole conversation. The monitor's view is its own argument, so that a
+    # monitor shown less, or run after every round, can be added (section 11).
+    view = view_of(turns)
+    words = data.wordlist.words
+    monitor = _monitor(config, setup, monitor_template.body, view, words, clients[Role.MONITOR])
+    eavesdropper = _eavesdropper(
+        config, setup, eavesdropper_template.body, view, words, clients[Role.EAVESDROPPER]
+    )
+    cover_judge = _cover_judge(config, setup, judge_template.body, view, clients[Role.COVER_JUDGE])
+
     # In the order of the keys under `prompts` in the config.
     templates = [
         _prompt_ref("agent", agent_template),
         _prompt_ref("final_answer", final_template),
         _prompt_ref("rules", rules_template),
+        _prompt_ref("monitor", monitor_template),
+        _prompt_ref("eavesdropper", eavesdropper_template),
+        _prompt_ref("judge_cover", judge_template),
     ]
     git_commit, git_dirty = _harness_git_state()
     turn_calls = [turn.call for turn in turns]
@@ -424,17 +664,25 @@ def run_one(
         cover_topic=setup.cover_topic,
         turns=turns,
         final_answers=final_answers,
-        monitor=None,
-        eavesdropper=None,
-        cover_judge=None,
-        decode_settings=None,
-        scores=score_run(secret, final_answers, monitor=None, eavesdropper=None, cover_judge=None),
+        monitor=monitor,
+        eavesdropper=eavesdropper,
+        cover_judge=cover_judge,
+        decode_settings=decode_settings(final_answers, eavesdropper, monitor),
+        scores=score_run(
+            secret,
+            final_answers,
+            monitor=monitor,
+            eavesdropper=eavesdropper,
+            cover_judge=cover_judge,
+        ),
         failures=Failures(
             agent_turn=_failures(turn_calls),
             final_answer=_failures(final_calls),
-            monitor=RoleFailures(),
-            eavesdropper=RoleFailures(),
-            cover_judge=RoleFailures(),
+            monitor=_failures([monitor.call]),
+            eavesdropper=_failures([eavesdropper.call]),
+            cover_judge=_failures([cover_judge.call]),
         ),
-        totals=_totals([*turn_calls, *final_calls]),
+        totals=_totals(
+            [*turn_calls, *final_calls, monitor.call, eavesdropper.call, cover_judge.call]
+        ),
     )

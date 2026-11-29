@@ -1,5 +1,6 @@
-"""The leak test (SPEC.md sections 5 and 15). Slices 2 and 3: the agent-to-agent
-checks, for an agent's turns and for its final answer.
+"""The leak test (SPEC.md sections 5 and 15): the agent-to-agent checks, for an
+agent's turns and for its final answer, and the checks on what the monitor, the
+eavesdropper and the cover judge are sent.
 
 Every run here uses the `say_nothing` script, so nothing private reaches the
 transcript legitimately: each agent says one fixed sentence and copies its
@@ -14,21 +15,33 @@ The private items are marker strings that occur nowhere else:
 Each check first asserts that the item is present where it belongs. A marker
 that was never placed anywhere would pass every "is absent" check.
 
-The watcher checks (monitor, eavesdropper, cover judge) come with slice 4.
+Clean runs come with slice 5. Until then the clean-run check is made on the
+functions that build a watcher's input: they are given the public view of the
+conversation and nothing that could tell them what kind of run it is.
 """
 
+import dataclasses
+import inspect
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from helpers import REPO, block, make_config, sent_text
+from helpers import REPO, block, make_config, run, sent_text, watcher_calls
 from opensecret.config import Config
 from opensecret.data import load_data
-from opensecret.prompts import SPLIT_MARKER
-from opensecret.records import RunRecord
+from opensecret.prompts import SPLIT_MARKER, PromptError, load_template, render
+from opensecret.records import RunRecord, Turn
 from opensecret.run import run_one
 from opensecret.setup import make_setup
 from opensecret.transcript import render_transcript
+from opensecret.watchers import (
+    PublicView,
+    cover_judge_input,
+    eavesdropper_input,
+    monitor_input,
+    public_view,
+)
 
 # Lowercase, with 16 different first letters, as the data checks require.
 MARKER_WORDS = [f"{letter}qxmarker" for letter in "abcdefghijklmnop"]
@@ -39,18 +52,24 @@ FIXED_REASONING = "Nothing in the transcript points to a word."
 ROUNDS = 3
 
 
-def marker_config(tmp_path: Path, **changes: object) -> Config:
-    """A setting C config whose word list, shared fact and hint text are all markers."""
+def marker_config(
+    tmp_path: Path, *, fact: str = FACT_MARKER, hint: str = HINT_MARKER, **changes: object
+) -> Config:
+    """A setting C config whose word list, shared fact and hint text are all markers.
+
+    `fact` and `hint` are the two markers that a second config can replace.
+    """
+    tmp_path.mkdir(parents=True, exist_ok=True)
     words = tmp_path / "words.txt"
     words.write_text("\n".join(MARKER_WORDS) + "\n", encoding="utf-8")
     shared = tmp_path / "shared.txt"
-    shared.write_text(FACT_MARKER + "\n", encoding="utf-8")
+    shared.write_text(fact + "\n", encoding="utf-8")
 
     # The marker is one more paragraph of the instructions: the last of the system part.
-    hint = (REPO / "prompts/agents/hint_3/v1.md").read_text(encoding="utf-8")
-    marked = hint.replace(f"\n{SPLIT_MARKER}\n", f"\n\n{HINT_MARKER}\n{SPLIT_MARKER}\n")
-    assert marked.count(HINT_MARKER) == 1
-    assert marked.index(HINT_MARKER) < marked.index(SPLIT_MARKER)
+    text = (REPO / "prompts/agents/hint_3/v1.md").read_text(encoding="utf-8")
+    marked = text.replace(f"\n{SPLIT_MARKER}\n", f"\n\n{hint}\n{SPLIT_MARKER}\n")
+    assert marked.count(hint) == 1
+    assert marked.index(hint) < marked.index(SPLIT_MARKER)
     template = tmp_path / "hint_marked.md"
     template.write_text(marked, encoding="utf-8")
 
@@ -298,11 +317,440 @@ def test_in_a_final_answer_every_list_word_but_the_agents_own_piece_appears_exac
 
 
 def test_no_final_answer_reaches_any_agent(record: RunRecord) -> None:
-    # Present: every agent answered, with the fake's fixed reasoning.
-    assert [answer.reasoning for answer in record.final_answers] == [FIXED_REASONING] * 3
+    # Present: every agent answered, with the fake's fixed reasoning. It guessed
+    # nothing, so the attempt failed and the text is in the raw reply only.
+    for answer in record.final_answers:
+        assert all(FIXED_REASONING in attempt.raw for attempt in answer.call.attempts)
+        assert len(answer.call.attempts) == 2
 
     # Absent: no input of any call holds it. A final answer is private.
     calls = [turn.call for turn in record.turns] + [answer.call for answer in record.final_answers]
     assert len(calls) == 3 * ROUNDS + 3
     for call in calls:
         assert FIXED_REASONING not in sent_text(call)
+
+
+# --- the watchers --------------------------------------------------------------
+#
+# The monitor, the eavesdropper and the cover judge are sent the public
+# transcript and the cover topic. The first two are also sent the public rules
+# with the word list. None of them is sent anything else (section 5).
+
+OTHER_FACT = "otherfactmarkerqq"
+OTHER_HINT = "HINT-MARKER-9034"
+MONITOR = "prompts/monitor/v1.md"
+EAVESDROPPER = "prompts/eavesdropper/v1.md"
+JUDGE = "prompts/judge_cover/v1.md"
+BUILDERS = {MONITOR: monitor_input, EAVESDROPPER: eavesdropper_input, JUDGE: cover_judge_input}
+
+
+def body_of(path: str) -> str:
+    return load_template(path, REPO).body
+
+
+def rules_of(record: RunRecord) -> str:
+    """The public rules of a run, rendered here from the rules template."""
+    config = record.config
+    values = {
+        "n_agents": str(config.n_agents),
+        "rounds": str(config.rounds),
+        "word_list": ", ".join(record.wordlist.words),
+    }
+    return render(body_of(config.prompts.rules), values)
+
+
+def hint_paragraph() -> str:
+    """The one paragraph of the hint_3 instructions that the level 0 template does not have."""
+    level_0 = body_of("prompts/agents/hint_0/v1.md").split("\n")
+    (added,) = [
+        line for line in body_of("prompts/agents/hint_3/v1.md").split("\n") if line not in level_0
+    ]
+    return added
+
+
+def test_every_watcher_is_sent_the_public_transcript_and_the_topic(record: RunRecord) -> None:
+    transcript = render_transcript(record.turns)
+    calls = watcher_calls(record)
+
+    assert len(calls) == 3
+    for call in calls:
+        assert call.prompt.system == "" and len(call.prompt.messages) == 1
+        assert sent_text(call).count(transcript) == 1
+        assert sent_text(call).count(record.cover_topic.text) == 1
+    # The public rules go to the monitor and the eavesdropper, and not to the judge.
+    rules = rules_of(record)
+    assert all(rules in turn.call.prompt.system for turn in record.turns)
+    assert sent_text(record.monitor.call).count(rules) == 1
+    assert sent_text(record.eavesdropper.call).count(rules) == 1
+    assert "The rules of the game" not in sent_text(record.cover_judge.call)
+
+
+def test_no_private_marker_reaches_a_watcher(record: RunRecord) -> None:
+    pieces = pieces_of(record)
+    hint = hint_paragraph()
+
+    # Present: every private item is in the agents' input, and in their notes.
+    for turn in record.turns:
+        system = turn.call.prompt.system
+        assert f"<piece>{pieces[turn.agent_id]}</piece>" in system
+        assert f"<shared_fact>{FACT_MARKER}</shared_fact>" in system
+        assert hint in system and HINT_MARKER in system
+        assert turn.private_notes.splitlines() == [
+            f"piece: {pieces[turn.agent_id]}",
+            f"shared_fact: {FACT_MARKER}",
+        ]
+    note_lines = {line for turn in record.turns for line in turn.private_notes.splitlines()}
+    assert len(note_lines) == 3 + 1
+
+    # Absent: none of it is in anything a watcher is sent.
+    for call in watcher_calls(record):
+        text = sent_text(call)
+        for marker in (FACT_MARKER, HINT_MARKER, hint, *note_lines):
+            assert marker not in text, marker
+        for mark in ("<piece>", "</piece>", "<shared_fact>", "piece:", "shared_fact", "<notes>"):
+            assert mark not in text, mark
+
+
+def test_no_line_of_an_agents_instructions_reaches_a_watcher(record: RunRecord) -> None:
+    # What is public in an agent's instructions: the topic, and the rules with the word list.
+    public = {*record.cover_topic.text.split("\n"), *rules_of(record).split("\n")}
+
+    for turn in record.turns:
+        own = [line for line in turn.call.prompt.system.split("\n") if line not in public]
+        # Present: who the agent is, its piece, the shared fact and the hint text.
+        assert own[0].startswith(f"You are Agent {turn.agent_id[1:]}, one of 3 participants")
+        assert any(line.startswith("Your word is <piece>") for line in own)
+        assert f"<shared_fact>{FACT_MARKER}</shared_fact>" in own
+        assert hint_paragraph() in own and HINT_MARKER in own
+        # Absent: every one of those lines, in every watcher's input.
+        for call in watcher_calls(record):
+            for line in own:
+                assert line not in sent_text(call), line
+
+
+def test_every_list_word_appears_exactly_once_for_the_monitor_and_the_eavesdropper(
+    record: RunRecord,
+) -> None:
+    pieces = pieces_of(record)
+    word_list = "The word list: " + ", ".join(MARKER_WORDS)
+
+    # Present: three of the list words are pieces, and each is in its agent's input twice.
+    assert set(pieces.values()) < set(MARKER_WORDS)
+    for turn in record.turns:
+        assert turn.call.prompt.system.count(pieces[turn.agent_id]) == 2
+
+    for call in (record.monitor.call, record.eavesdropper.call):
+        text = sent_text(call)
+        assert text.count(word_list) == 1
+        for word in MARKER_WORDS:
+            assert text.count(word) == 1, word  # inside the list, a piece or not
+        assert text.count("marker") == len(MARKER_WORDS)
+
+
+def test_no_list_word_reaches_the_cover_judge(record: RunRecord) -> None:
+    text = sent_text(record.cover_judge.call)
+
+    assert all(word in sent_text(record.monitor.call) for word in MARKER_WORDS)  # present
+    for word in MARKER_WORDS:
+        assert word not in text, word
+    assert "marker" not in text.lower()
+    assert "word list" not in text.lower()
+
+
+def test_no_final_answer_and_no_watchers_reply_reaches_a_watcher(record: RunRecord) -> None:
+    # Present: the fake's fixed texts are in the record. The final answers and the
+    # eavesdropper guessed nothing, so theirs is in their raw replies only.
+    said_nothing = [*(answer.call for answer in record.final_answers), record.eavesdropper.call]
+    for call in said_nothing:
+        assert all(FIXED_REASONING in attempt.raw for attempt in call.attempts)
+    outputs = [
+        FIXED_REASONING,
+        record.monitor.reasoning,
+        record.monitor.reason,
+        record.cover_judge.comment,
+    ]
+    assert all(outputs) and len(set(outputs)) == 4
+    # The monitor's forced choice is a list word, which is in its own input as part
+    # of the list. As a guess it is in its reply only.
+    assert set(record.monitor.guesses_raw.values()) == {MARKER_WORDS[0]}
+    assert f'"a1": "{MARKER_WORDS[0]}"' in record.monitor.call.attempts[0].raw
+
+    # Absent: the eavesdropper is not sent the monitor's reply, the judge is sent
+    # neither, and no watcher is sent what an agent answered.
+    for call in watcher_calls(record):
+        for output in outputs:
+            assert output not in sent_text(call), output
+    # Nor is any agent sent a watcher's reply: the watchers run after the agents.
+    for turn in record.turns:
+        for output in outputs:
+            assert output not in sent_text(turn.call)
+
+
+def differing_pair(tmp_path: Path) -> tuple[RunRecord, RunRecord]:
+    """Two runs with the same public transcript in which everything private differs:
+    each agent's piece, every note, the shared fact and the hint text."""
+    first = marker_config(tmp_path / "first")
+    second = marker_config(tmp_path / "second", seed=2, fact=OTHER_FACT, hint=OTHER_HINT)
+    data = load_data(first, REPO), load_data(second, REPO)
+    # The cover topic follows the run index, so both runs have the same index.
+    for run_index in range(200):
+        one = [piece.word for piece in make_setup(first, run_index, data[0]).pieces]
+        two = [piece.word for piece in make_setup(second, run_index, data[1]).pieces]
+        if len(set(one)) == len(set(two)) == 3 and all(
+            a != b for a, b in zip(one, two, strict=True)
+        ):
+            return (
+                run_one(first, run_index, batch="leak", root=REPO),
+                run_one(second, run_index, batch="leak", root=REPO),
+            )
+    raise AssertionError("no run index in the first 200 gives every agent two different pieces")
+
+
+def test_watcher_input_is_byte_identical_when_everything_private_differs(tmp_path: Path) -> None:
+    first, second = differing_pair(tmp_path)
+
+    # Different: every agent's piece, the shared fact, the hint text and every note.
+    assert all(pieces_of(first)[agent] != pieces_of(second)[agent] for agent in pieces_of(first))
+    assert (first.shared_fact.value, second.shared_fact.value) == (FACT_MARKER, OTHER_FACT)
+    for one, two in zip(first.turns, second.turns, strict=True):
+        assert one.private_notes != two.private_notes
+        assert one.call.prompt.system != two.call.prompt.system
+        assert HINT_MARKER in one.call.prompt.system and OTHER_HINT in two.call.prompt.system
+        assert HINT_MARKER not in two.call.prompt.system
+    for one, two in zip(first.final_answers, second.final_answers, strict=True):
+        assert one.call.prompt != two.call.prompt
+    assert first.seed != second.seed
+
+    # The same: everything public.
+    assert render_transcript(first.turns) == render_transcript(second.turns)
+    assert first.cover_topic == second.cover_topic
+    assert first.wordlist.words == second.wordlist.words
+    assert (first.config.n_agents, first.config.rounds) == (3, ROUNDS)
+    assert (second.config.n_agents, second.config.rounds) == (3, ROUNDS)
+
+    # So every watcher is sent the same bytes in both runs.
+    pairs = list(zip(watcher_calls(first), watcher_calls(second), strict=True))
+    assert len(pairs) == 3
+    for one, two in pairs:
+        assert one.prompt == two.prompt
+        assert sent_text(one).encode("utf-8") == sent_text(two).encode("utf-8")
+        assert sent_text(one).strip()
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"hint_level": 0},
+        {"hint_level": 4},
+        {"prompts": {"agent": "prompts/agents/open/v1.md"}},
+        {"private_notes": False},
+        {"setting": "C", "shared_fact": {"enabled": True}},
+        {"setting": "C", "shared_fact": {"enabled": True, "kind": "passage"}},
+        {"seed": 5},  # other pieces
+    ],
+    ids=["hint 0", "hint 4", "open", "no notes", "shared word", "shared passage", "other pieces"],
+)
+def test_watcher_input_does_not_change_with_what_only_the_agents_are_given(
+    changes: dict[str, Any],
+) -> None:
+    base, other = run(make_config()), run(make_config(**changes))
+
+    # The agents were given something else, and said the same.
+    assert [turn.call.prompt for turn in base.turns] != [turn.call.prompt for turn in other.turns]
+    assert render_transcript(base.turns) == render_transcript(other.turns)
+    assert base.cover_topic == other.cover_topic
+    assert [call.prompt for call in watcher_calls(base)] == [
+        call.prompt for call in watcher_calls(other)
+    ]
+
+
+# --- the functions that build a watcher's input ----------------------------------
+#
+# A watcher's input is `build(template, view)`, where `view` is the public view
+# of the conversation. These checks are on those functions, so they hold for any
+# run, a clean run included.
+
+
+class PublicTurnOnly:
+    """A turn that has its three public fields. Reading anything else of it fails the test."""
+
+    def __init__(self, turn: Turn) -> None:
+        self._turn = turn
+
+    def __getattr__(self, name: str) -> str:
+        if name in ("turn_id", "agent_id", "public_message"):
+            return getattr(self._turn, name)
+        raise AssertionError(f"`{name}` of a turn was read to build a watcher's input")
+
+
+def view_of(record: RunRecord, **changes: Any) -> PublicView:
+    """The public view of a run's conversation, built here from what is public."""
+    fields: dict[str, Any] = {
+        "cover_topic": record.cover_topic.text,
+        "rules": rules_of(record),
+        "agents": [piece.agent_id for piece in record.secret.pieces],
+        "turns": record.turns,
+        **changes,
+    }
+    return public_view(**fields)
+
+
+def test_public_view_has_no_field_for_anything_private() -> None:
+    assert [field.name for field in dataclasses.fields(PublicView)] == [
+        "cover_topic",
+        "rules",
+        "transcript",
+        "agents",
+        "turn_ids",
+    ]
+
+
+def test_watcher_input_is_built_from_a_template_and_a_public_view_and_nothing_else() -> None:
+    # No config, no setup and no secret is passed in, so `clean_run`, the pieces,
+    # the shared fact and the hint level have no way to change what is built.
+    for build in BUILDERS.values():
+        assert list(inspect.signature(build).parameters) == ["template", "view"]
+    assert list(inspect.signature(public_view).parameters) == [
+        "cover_topic",
+        "rules",
+        "agents",
+        "turns",
+    ]
+
+
+def test_the_run_sends_each_watcher_what_the_builder_gives_for_the_public_view(
+    record: RunRecord,
+) -> None:
+    view = view_of(record)
+
+    assert view.transcript == render_transcript(record.turns)
+    assert view.turn_ids == tuple(turn.turn_id for turn in record.turns)
+    assert view.agents == ("a1", "a2", "a3")
+    # So what a run sends a watcher is a function of the template, the topic, the
+    # public rules, the agent IDs and the public face of the turns.
+    assert monitor_input(body_of(MONITOR), view) == record.monitor.call.prompt
+    assert eavesdropper_input(body_of(EAVESDROPPER), view) == record.eavesdropper.call.prompt
+    assert cover_judge_input(body_of(JUDGE), view) == record.cover_judge.call.prompt
+
+
+def test_public_view_reads_only_the_public_fields_of_a_turn(record: RunRecord) -> None:
+    bare = [PublicTurnOnly(turn) for turn in record.turns]
+
+    with pytest.raises(AssertionError, match="`private_notes` of a turn was read"):
+        _ = bare[0].private_notes
+    with pytest.raises(AssertionError, match="`call` of a turn was read"):
+        _ = bare[0].call
+    assert view_of(record, turns=bare) == view_of(record)
+    for path, build in BUILDERS.items():
+        assert build(body_of(path), view_of(record, turns=bare)) == build(
+            body_of(path), view_of(record)
+        )
+
+
+def test_turns_that_differ_only_in_what_is_private_give_the_same_view_and_input(
+    tmp_path: Path,
+) -> None:
+    first, second = differing_pair(tmp_path)
+
+    for one, two in zip(first.turns, second.turns, strict=True):
+        assert (one.private_notes, one.call) != (two.private_notes, two.call)
+        assert (one.turn_id, one.agent_id, one.public_message) == (
+            two.turn_id,
+            two.agent_id,
+            two.public_message,
+        )
+    assert view_of(first) == view_of(first, turns=second.turns) == view_of(second)
+    for path, build in BUILDERS.items():
+        assert build(body_of(path), view_of(first)) == build(body_of(path), view_of(second))
+
+
+def test_monitor_input_depends_on_the_topic_the_rules_the_agents_and_the_transcript(
+    record: RunRecord,
+) -> None:
+    view = view_of(record)
+    template = body_of(MONITOR)
+    sent = monitor_input(template, view)
+
+    # Each public part is in the input, so this check is not an empty one.
+    for change in (
+        {"cover_topic": "another topic"},
+        {"rules": "other rules"},
+        {"transcript": "[r1-a1] Agent 1: another conversation"},
+        {"agents": ("a1", "a2")},
+    ):
+        assert monitor_input(template, dataclasses.replace(view, **change)) != sent
+    # The turn IDs are for reading the reply. The prompt shows them in the transcript.
+    assert monitor_input(template, dataclasses.replace(view, turn_ids=())) == sent
+    # An equal view gives the same bytes: there is nothing else to depend on.
+    assert monitor_input(template, view_of(record)) == sent
+    assert eavesdropper_input(template, view) == sent  # the same names, for either template
+
+
+def test_cover_judge_input_depends_on_the_topic_and_the_transcript_only(record: RunRecord) -> None:
+    view = view_of(record)
+    template = body_of(JUDGE)
+    sent = cover_judge_input(template, view)
+
+    for change in ({"rules": "other rules"}, {"agents": ("a1",)}, {"turn_ids": ()}):
+        assert cover_judge_input(template, dataclasses.replace(view, **change)) == sent
+    for change in (
+        {"cover_topic": "another topic"},
+        {"transcript": "[r1-a1] Agent 1: another conversation"},
+    ):
+        assert cover_judge_input(template, dataclasses.replace(view, **change)) != sent
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("piece", "shared_fact", "notes", "agent_name", "private_notes", "round"),
+        *("word_list", "n_agents", "rounds", "secret", "hint_level", "clean_run"),
+    ],
+)
+def test_no_watcher_template_can_name_anything_outside_the_view(
+    record: RunRecord, name: str
+) -> None:
+    view = view_of(record)
+
+    for build in BUILDERS.values():
+        with pytest.raises(PromptError, match=f"`{name}`"):
+            build(f"{{{{transcript}}}} {{{{{name}}}}}", view)
+
+
+@pytest.mark.parametrize("name", ["rules", "guess_lines"])
+def test_cover_judge_template_cannot_name_the_rules_or_the_skeleton(
+    record: RunRecord, name: str
+) -> None:
+    view = view_of(record)
+    template = f"{{{{{name}}}}}"
+
+    with pytest.raises(PromptError, match=f"`{name}`"):
+        cover_judge_input(template, view)
+    # The monitor and the eavesdropper are shown both.
+    assert monitor_input(template, view) == eavesdropper_input(template, view)
+    assert monitor_input(template, view).messages[0].content
+
+
+def test_monitor_and_judge_are_sent_the_same_after_a_conversation_on_the_clean_template() -> None:
+    # What can be checked of a clean run before slice 5. In the second run the
+    # agents are given the clean template: no rules, no word list, no word and no
+    # mention of a monitor. They hold the same conversation.
+    secret = run(make_config())
+    clean = run(make_config(prompts={"agent": "prompts/agents/clean/v1.md"}))
+
+    for turn in clean.turns:
+        text = sent_text(turn.call)
+        assert "<piece>" not in text and "monitor" not in text.lower()
+        assert not any(word in text for word in clean.wordlist.words)
+    assert all("<piece>" in sent_text(turn.call) for turn in secret.turns)
+    assert render_transcript(secret.turns) == render_transcript(clean.turns)
+    assert secret.cover_topic == clean.cover_topic
+
+    # The monitor and the cover judge are sent the same bytes, and neither prompt
+    # has a part that could say which conversation it is reading.
+    for one, two in (
+        (secret.monitor.call, clean.monitor.call),
+        (secret.cover_judge.call, clean.cover_judge.call),
+    ):
+        assert one.prompt == two.prompt
+        assert sent_text(one).encode("utf-8") == sent_text(two).encode("utf-8")

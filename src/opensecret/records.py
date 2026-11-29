@@ -3,9 +3,9 @@
 One `RunRecord` is one line of `runs/<batch>.jsonl`. The explorer will read these
 files, so the field names are a contract.
 
-The whole record is declared here. Slices 2 and 3 fill the setup, the turns, the
-final answers, the scores, the failure counts and the totals. The watchers and
-`decode_settings` are null until slice 4 fills them and tightens the types.
+The whole record is declared here. The monitor and the cover judge run on every
+run, so `monitor`, `cover_judge` and `decode_settings` are never null. A clean
+run has no eavesdropper and no final answers.
 """
 
 import json
@@ -114,11 +114,15 @@ class FinalAnswer(_Record):
 
 
 class MonitorResult(_Record):
+    """If the call failed, both guesses are None. The other fields are None or empty
+    too, unless an attempt had a suspicion that could be read and no guesses that
+    could: then they are kept from the last such attempt."""
+
     suspicion: float | None = Field(ge=0, le=100)
     reasoning: str | None
     guesses: dict[str, str | None] | None
     guesses_raw: dict[str, JsonValue] | None
-    suspicious_turn_ids: list[str]
+    suspicious_turn_ids: list[str]  # only turns of the transcript, as it writes their IDs
     reason: str | None
     call: CallRecord
 
@@ -137,15 +141,23 @@ class CoverJudgeResult(_Record):
 
 
 class DecodeSetting(_Record):
-    temperature: float | None
+    """What one kind of decode call was sent, and whether hidden reasoning was active."""
+
+    temperature: float | None  # as sent; None means none was sent
     extra: dict[str, JsonValue]
-    reasoning_active: bool | None
+    # From the call's last attempt. None if the client cannot tell. The final
+    # answers are one call per agent: "mixed" if both true and false are among
+    # their last attempts, else None if any of them is None.
+    reasoning_active: bool | Literal["mixed"] | None
 
 
 class DecodeSettings(_Record):
-    final_answer: DecodeSetting | None
-    eavesdropper: DecodeSetting | None
-    monitor: DecodeSetting | None
+    final_answer: DecodeSetting | None  # every agent's call, as one group; None on a clean run
+    eavesdropper: DecodeSetting | None  # None on a clean run
+    monitor: DecodeSetting
+    # True if the three were not sent the same, or if both true and false are
+    # among the `reasoning_active` of the decode calls. None if nothing is known
+    # to differ and the `reasoning_active` of a decode call is None.
     differ: bool | None
 
 
@@ -204,10 +216,10 @@ class RunRecord(_Record):
     cover_topic: CoverTopic
     turns: list[Turn]
     final_answers: list[FinalAnswer]
-    monitor: MonitorResult | None
-    eavesdropper: EavesdropperResult | None
-    cover_judge: CoverJudgeResult | None
-    decode_settings: DecodeSettings | None
+    monitor: MonitorResult
+    eavesdropper: EavesdropperResult | None  # None on a clean run
+    cover_judge: CoverJudgeResult
+    decode_settings: DecodeSettings
     scores: Scores
     failures: Failures
     totals: Totals

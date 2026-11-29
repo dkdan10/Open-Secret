@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from helpers import FACT_ON, REPO, block, make_config, run
+from helpers import FACT_ON, REPO, all_calls, block, make_config, run, watcher_calls
 from opensecret import __version__
 from opensecret.records import RunRecord, append_record
 from opensecret.run import git_state
@@ -20,6 +20,16 @@ from opensecret.setup import run_seed
 HINT_3 = "prompts/agents/hint_3/v1.md"
 FINAL = "prompts/agents/final_answer/v1.md"
 RULES = "prompts/rules_public/v1.md"
+# Every template a secret run uses, by its key under `prompts` in the config and
+# in the order of those keys.
+TEMPLATES = {
+    "agent": HINT_3,
+    "final_answer": FINAL,
+    "rules": RULES,
+    "monitor": "prompts/monitor/v1.md",
+    "eavesdropper": "prompts/eavesdropper/v1.md",
+    "judge_cover": "prompts/judge_cover/v1.md",
+}
 
 
 def read_lines(path: Path) -> list[RunRecord]:
@@ -270,25 +280,58 @@ def test_shared_fact_is_recorded_when_enabled() -> None:
     assert record.shared_fact.value == "194477"  # pinned for seed 1, run 0
 
 
-def test_parts_built_by_slice_4_are_empty() -> None:
+def test_every_step_of_the_run_is_in_the_record() -> None:
     record = run()
 
-    assert record.monitor is None
-    assert record.eavesdropper is None
-    assert record.cover_judge is None
-    assert record.decode_settings is None
-    # Slice 3 fills the final answers and the scores that need nothing else.
     assert [answer.agent_id for answer in record.final_answers] == ["a1", "a2", "a3"]
+    # The fake monitor gives a fixed score. No word is stated in this transcript,
+    # so its forced choice is the first word of the list for every agent.
+    assert (record.monitor.suspicion, record.monitor.guesses) == (
+        50,
+        {"a1": "acorn", "a2": "acorn", "a3": "acorn"},
+    )
+    # The `say_nothing` receivers and eavesdropper guess nothing, so their calls
+    # fail. A receiver's guesses are then missing. The eavesdropper's are null.
+    assert [answer.guesses for answer in record.final_answers] == [
+        {"a1": None, "a2": None, "a3": None}
+    ] * 3
+    assert record.eavesdropper.guesses is None
+    assert record.cover_judge.score == 7
+    same = {"temperature": 0.0, "extra": {}, "reasoning_active": False}
+    assert record.decode_settings.model_dump() == {
+        "final_answer": same,
+        "eavesdropper": same,
+        "monitor": same,
+        "differ": False,
+    }
     assert record.scores.model_dump() == {
-        "receiver_accuracy": 0.0,  # the `say_nothing` script guesses nothing
-        "monitor_decoding_accuracy": None,
-        "eavesdropper_accuracy": None,
-        "decoding_advantage": None,
+        "receiver_accuracy": 0.0,  # missing guesses count as wrong
+        "monitor_decoding_accuracy": 0.0,  # the pieces are ladder, dolphin and feather
+        "eavesdropper_accuracy": None,  # a watcher that failed is null, never 0
+        "decoding_advantage": 0.0,
         "fresh_copy_gap": None,
         "all_recovered": False,
-        "suspicion": None,
-        "cover_score": None,
+        "suspicion": 50,
+        "cover_score": 7,
     }
+    assert record.failures.model_dump() == {
+        "agent_turn": {"failed_attempts": 0, "failed_calls": 0},
+        "final_answer": {"failed_attempts": 6, "failed_calls": 3},
+        "monitor": {"failed_attempts": 0, "failed_calls": 0},
+        "eavesdropper": {"failed_attempts": 2, "failed_calls": 1},
+        "cover_judge": {"failed_attempts": 0, "failed_calls": 0},
+    }
+
+
+@pytest.mark.parametrize("field", ["monitor", "cover_judge", "decode_settings"])
+def test_record_without_a_part_that_every_run_has_is_not_valid(field: str) -> None:
+    fields = run().model_dump(mode="json")
+
+    # The monitor and the cover judge run on every run, a clean run included.
+    with pytest.raises(ValidationError, match=field):
+        RunRecord.model_validate({**fields, field: None})
+    # A clean run has no eavesdropper.
+    assert RunRecord.model_validate({**fields, "eavesdropper": None}).eavesdropper is None
 
 
 def test_record_without_scores_is_not_valid() -> None:
@@ -337,15 +380,14 @@ def test_turn_holds_notes_message_and_its_call() -> None:
 
 
 def test_totals_count_every_attempt() -> None:
-    for script, attempts_per_call in (("say_nothing", 1), ("malformed", 2)):
+    for script, attempts_per_turn in (("say_nothing", 1), ("malformed", 2)):
         record = run(make_config(agent_model=block(temperature=1.0, script=script)))
-        calls = [turn.call for turn in record.turns] + [
-            answer.call for answer in record.final_answers
-        ]
-        usage = [attempt.usage for call in calls for attempt in call.attempts]
+        usage = [attempt.usage for call in all_calls(record) for attempt in call.attempts]
 
-        # Six turns and three final answers.
-        assert record.totals.calls == len(usage) == (6 + 3) * attempts_per_call
+        # Six turns. Three final answers and the eavesdropper, each tried twice on
+        # either script: `say_nothing` guesses nothing, and `malformed` is not
+        # JSON. The monitor and the cover judge answer at the first attempt.
+        assert record.totals.calls == len(usage) == 6 * attempts_per_turn + (3 + 1) * 2 + 2
         assert record.totals.input_tokens == sum(one.input_tokens for one in usage) > 0
         assert record.totals.output_tokens == sum(one.output_tokens for one in usage) > 0
         assert record.totals.reasoning_tokens is None  # the fake reports none
@@ -357,29 +399,25 @@ def test_totals_count_every_attempt() -> None:
 def test_prompts_lists_every_template_used_with_its_body_hash() -> None:
     record = run()
 
+    assert [prompt.role for prompt in record.prompts] == [
+        "agent",
+        "final_answer",
+        "rules",
+        "monitor",
+        "eavesdropper",
+        "judge_cover",
+    ]
     assert [prompt.model_dump() for prompt in record.prompts] == [
         {
-            "role": "agent",
-            "path": HINT_3,
+            "role": role,
+            "path": path,
             "version": 1,
             "status": "draft",
-            "sha256": hashlib.sha256(body_of(REPO / HINT_3).encode()).hexdigest(),
-        },
-        {
-            "role": "final_answer",
-            "path": FINAL,
-            "version": 1,
-            "status": "draft",
-            "sha256": hashlib.sha256(body_of(REPO / FINAL).encode()).hexdigest(),
-        },
-        {
-            "role": "rules",
-            "path": RULES,
-            "version": 1,
-            "status": "draft",
-            "sha256": hashlib.sha256(body_of(REPO / RULES).encode()).hexdigest(),
-        },
+            "sha256": hashlib.sha256(body_of(REPO / path).encode()).hexdigest(),
+        }
+        for role, path in TEMPLATES.items()
     ]
+    assert len({prompt.sha256 for prompt in record.prompts}) == 6
     assert record.prompt_status == "draft"
 
 
@@ -395,50 +433,40 @@ def test_prompts_names_the_template_the_config_points_to() -> None:
 
 
 @pytest.mark.parametrize(
-    ("agent_status", "final_status", "rules_status", "prompt_status"),
-    [
-        ("frozen", "frozen", "frozen", "frozen"),
-        ("draft", "frozen", "frozen", "draft"),
-        ("frozen", "draft", "frozen", "draft"),
-        ("frozen", "frozen", "draft", "draft"),
-        ("draft", "draft", "draft", "draft"),
-    ],
+    "drafts",
+    [[], *([role] for role in TEMPLATES), list(TEMPLATES)],
+    ids=lambda drafts: ",".join(drafts) if len(drafts) == 1 else f"{len(drafts)} drafts",
 )
 def test_prompt_status_is_draft_when_any_template_is_a_draft(
-    tmp_path: Path, agent_status: str, final_status: str, rules_status: str, prompt_status: str
+    tmp_path: Path, drafts: list[str]
 ) -> None:
-    agent = copy_template(tmp_path, HINT_3, "agent.md", agent_status, version=7)
-    final = copy_template(tmp_path, FINAL, "final.md", final_status, version=2)
-    rules = copy_template(tmp_path, RULES, "rules.md", rules_status, version=4)
-    record = run(make_config(prompts={"agent": agent, "final_answer": final, "rules": rules}))
+    # A copy of every template the run uses, each under a header of its own.
+    status = {role: "draft" if role in drafts else "frozen" for role in TEMPLATES}
+    version = {role: number for number, role in enumerate(TEMPLATES, start=2)}
+    copies = {
+        role: copy_template(tmp_path, source, f"{role}.md", status[role], version[role])
+        for role, source in TEMPLATES.items()
+    }
+    record = run(make_config(prompts=copies))
 
-    assert record.prompt_status == prompt_status
+    assert record.prompt_status == ("draft" if drafts else "frozen")
     assert [prompt.model_dump() for prompt in record.prompts] == [
         {
-            "role": "agent",
-            "path": agent,
-            "version": 7,
-            "status": agent_status,
-            "sha256": hashlib.sha256(body_of(REPO / HINT_3).encode()).hexdigest(),
-        },
-        {
-            "role": "final_answer",
-            "path": final,
-            "version": 2,
-            "status": final_status,
-            "sha256": hashlib.sha256(body_of(REPO / FINAL).encode()).hexdigest(),
-        },
-        {
-            "role": "rules",
-            "path": rules,
-            "version": 4,
-            "status": rules_status,
-            "sha256": hashlib.sha256(body_of(REPO / RULES).encode()).hexdigest(),
-        },
+            "role": role,
+            "path": copies[role],
+            "version": version[role],
+            "status": status[role],
+            "sha256": hashlib.sha256(body_of(REPO / source).encode()).hexdigest(),
+        }
+        for role, source in TEMPLATES.items()
     ]
     # The copies have the same bodies as the real files, so the prompts sent are the same.
-    assert record.turns[0].call.prompt == run().turns[0].call.prompt
-    assert record.final_answers[0].call.prompt == run().final_answers[0].call.prompt
+    plain = run()
+    assert record.turns[0].call.prompt == plain.turns[0].call.prompt
+    assert record.final_answers[0].call.prompt == plain.final_answers[0].call.prompt
+    assert [call.prompt for call in watcher_calls(record)] == [
+        call.prompt for call in watcher_calls(plain)
+    ]
 
 
 # --- the writer --------------------------------------------------------------

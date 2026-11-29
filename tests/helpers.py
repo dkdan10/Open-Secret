@@ -45,6 +45,20 @@ def run(config: Config | None = None, run_index: int = 0, **options: Any) -> Run
     return run_one(config, run_index, batch="test", root=REPO, **options)
 
 
+def watcher_calls(record: RunRecord) -> list[CallRecord]:
+    """The monitor's, the eavesdropper's and the cover judge's call, in the order they are made."""
+    return [record.monitor.call, record.eavesdropper.call, record.cover_judge.call]
+
+
+def all_calls(record: RunRecord) -> list[CallRecord]:
+    """Every call of a run, in the order the calls are made."""
+    return [
+        *(turn.call for turn in record.turns),
+        *(answer.call for answer in record.final_answers),
+        *watcher_calls(record),
+    ]
+
+
 def sent_text(call: CallRecord) -> str:
     """Everything one call sent: the system text and every message."""
     return "\n".join([call.prompt.system, *(message.content for message in call.prompt.messages)])
@@ -122,10 +136,11 @@ def nested_reply(depth: int, kind: str = "list") -> str:
     """A decode reply whose guess for a1 is a list or an object nested `depth` deep.
 
     The reply object is one level and `guesses` is another, so the reply is
-    nested `depth + 2` levels in all.
+    nested `depth + 2` levels in all. Its guess for a2 is a list word, so the
+    reply is one that is read whenever it is not too deep.
     """
     if kind == "list":
         value = "[" * depth + "]" * depth
     else:
         value = '{"k": ' * depth + '"acorn"' + "}" * depth
-    return '{"reasoning": "r", "guesses": {"a1": ' + value + "}}"
+    return '{"reasoning": "r", "guesses": {"a1": ' + value + ', "a2": "acorn"}}'
