@@ -622,14 +622,6 @@ def test_template_mistake_in_an_unused_block_stops_the_run_before_the_first_call
     assert calls == []
 
 
-def test_clean_runs_are_refused_until_slice_5(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = count_calls(monkeypatch)
-
-    with pytest.raises(NotImplementedError, match="slice 5"):
-        run(make_config(clean_run=True))
-    assert calls == []
-
-
 # --- reproducibility ---------------------------------------------------------
 
 

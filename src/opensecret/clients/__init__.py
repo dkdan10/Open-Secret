@@ -1,12 +1,13 @@
 """Model clients. `build_client` is the one place a client is made from config."""
 
-from opensecret.clients.base import Message, ModelClient, ModelResponse, Role
+from opensecret.clients.base import Message, ModelCallError, ModelClient, ModelResponse, Role
 from opensecret.clients.fake import FakeClient
 from opensecret.config import Config, ModelBlock
 
 __all__ = [
     "FakeClient",
     "Message",
+    "ModelCallError",
     "ModelClient",
     "ModelResponse",
     "Role",

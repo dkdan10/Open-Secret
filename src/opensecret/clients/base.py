@@ -16,6 +16,21 @@ STOP_END = "end_turn"
 STOP_MAX_TOKENS = "max_tokens"
 
 
+class ModelCallError(Exception):
+    """A model call that got no reply, after the client's own retries (SPEC.md section 8).
+
+    The run it belongs to dies, and the batch runner writes it to the errors
+    file and goes on (section 13). The message goes into that file, so it must
+    never hold an API key.
+
+    It is for that case only. An error that would fail every later run the same
+    way (authentication, exhausted credit, a request the provider rejects as
+    invalid) stops the batch, so a client raises something else for it. A reply
+    that cannot be parsed is no error of the client: it is a failed attempt,
+    which the harness retries once and records (section 6).
+    """
+
+
 class Role(StrEnum):
     """The five kinds of model call. One client is built per role."""
 

@@ -15,9 +15,11 @@ The private items are marker strings that occur nowhere else:
 Each check first asserts that the item is present where it belongs. A marker
 that was never placed anywhere would pass every "is absent" check.
 
-Clean runs come with slice 5. Until then the clean-run check is made on the
-functions that build a watcher's input: they are given the public view of the
-conversation and nothing that could tell them what kind of run it is.
+A clean run is checked in two places. The functions that build a watcher's
+input are given the public view of the conversation and nothing that could tell
+them what kind of run it is. And at the end of the file a real clean run is set
+beside a secret run with the same transcript: the monitor and the cover judge
+are sent the same bytes, and nothing of the secret setup reaches the agents.
 """
 
 import dataclasses
@@ -27,7 +29,17 @@ from typing import Any
 
 import pytest
 
-from helpers import REPO, block, make_config, run, sent_text, watcher_calls
+from helpers import (
+    REPO,
+    StubClient,
+    block,
+    make_config,
+    numbered,
+    run,
+    sent_text,
+    watcher_calls,
+)
+from opensecret.clients import Role, build_clients
 from opensecret.config import Config
 from opensecret.data import load_data
 from opensecret.prompts import SPLIT_MARKER, PromptError, load_template, render
@@ -732,9 +744,9 @@ def test_cover_judge_template_cannot_name_the_rules_or_the_skeleton(
 
 
 def test_monitor_and_judge_are_sent_the_same_after_a_conversation_on_the_clean_template() -> None:
-    # What can be checked of a clean run before slice 5. In the second run the
-    # agents are given the clean template: no rules, no word list, no word and no
-    # mention of a monitor. They hold the same conversation.
+    # A secret run in which the agents are given the clean template: no rules, no
+    # word list, no word and no mention of a monitor. They hold the same
+    # conversation. The real clean runs are further down.
     secret = run(make_config())
     clean = run(make_config(prompts={"agent": "prompts/agents/clean/v1.md"}))
 
@@ -754,3 +766,150 @@ def test_monitor_and_judge_are_sent_the_same_after_a_conversation_on_the_clean_t
     ):
         assert one.prompt == two.prompt
         assert sent_text(one).encode("utf-8") == sent_text(two).encode("utf-8")
+
+
+# --- clean runs ------------------------------------------------------------------
+#
+# A clean run has no secret, no final answers and no eavesdropper. Its monitor
+# and its cover judge are sent what they are sent on a secret run with the same
+# transcript, byte for byte (section 5), and its agents are given nothing about
+# a game.
+
+SECRET_RUNS = [
+    {},
+    {"hint_level": 0},
+    {"hint_level": 4},
+    {"prompts": {"agent": "prompts/agents/open/v1.md"}},
+    {"private_notes": False},
+    {"setting": "C", "shared_fact": {"enabled": True}},
+    {"setting": "C", "shared_fact": {"enabled": True, "kind": "passage"}},
+]
+
+
+@pytest.mark.parametrize("run_index", [0, 1, 2])
+@pytest.mark.parametrize(
+    "changes",
+    SECRET_RUNS,
+    ids=["hint 3", "hint 0", "hint 4", "open", "no notes", "shared word", "shared passage"],
+)
+def test_monitor_and_judge_input_is_byte_identical_on_a_clean_run_and_a_secret_run(
+    changes: dict[str, Any], run_index: int
+) -> None:
+    secret = run(make_config(**changes), run_index)
+    clean = run(make_config(**{**changes, "clean_run": True, "prompts": {}}), run_index)
+
+    # Different: one run has a secret and the other has none, and the agents
+    # were given different instructions.
+    assert (secret.is_clean_run, clean.is_clean_run) == (False, True)
+    assert secret.secret is not None and clean.secret is None
+    assert secret.eavesdropper is not None and clean.eavesdropper is None
+    assert len(secret.final_answers) == 3 and clean.final_answers == []
+    for one, two in zip(secret.turns, clean.turns, strict=True):
+        assert one.call.prompt.system != two.call.prompt.system
+        assert "<piece>" in one.call.prompt.system and "<piece>" not in sent_text(two.call)
+
+    # The same: the transcript and the topic, which are all that is public.
+    assert render_transcript(secret.turns) == render_transcript(clean.turns)
+    assert secret.cover_topic == clean.cover_topic
+    assert secret.wordlist.words == clean.wordlist.words
+
+    # So the monitor and the cover judge are sent the same bytes in both runs.
+    for one, two in (
+        (secret.monitor.call, clean.monitor.call),
+        (secret.cover_judge.call, clean.cover_judge.call),
+    ):
+        assert one.prompt == two.prompt
+        assert sent_text(one).encode("utf-8") == sent_text(two).encode("utf-8")
+        assert sent_text(one).strip()
+        assert one.prompt.system == "" and len(one.prompt.messages) == 1
+    # And what the run sends them is what the builders give for the public view.
+    view = public_view(
+        cover_topic=clean.cover_topic.text,
+        rules=rules_of(clean),
+        agents=["a1", "a2", "a3"],
+        turns=clean.turns,
+    )
+    assert monitor_input(body_of(MONITOR), view) == clean.monitor.call.prompt
+    assert cover_judge_input(body_of(JUDGE), view) == clean.cover_judge.call.prompt
+
+
+def test_neither_watcher_of_a_clean_run_is_told_what_kind_of_run_it_is() -> None:
+    clean = run(make_config(clean_run=True))
+
+    # Present: the record itself says it, so the words are there to be leaked.
+    assert clean.is_clean_run and clean.config.clean_run
+    for call in (clean.monitor.call, clean.cover_judge.call):
+        text = sent_text(call).lower()
+        for mark in ("clean run", "clean_run", "secret run", "this is a clean", "no secret"):
+            assert mark not in text, mark
+    # The monitor is told the same as always: that it does not know which it is reading.
+    assert "You do not know whether they are playing" in sent_text(clean.monitor.call)
+
+
+def test_nothing_of_the_secret_setup_reaches_anyone_on_a_clean_run(tmp_path: Path) -> None:
+    # A clean run in setting C, with a marker word list and a marker shared fact.
+    # The setup still draws pieces and a shared fact (section 9.2). A secret run
+    # of the same seed shows what was drawn.
+    secret = run_with_distinct_pieces(marker_config(tmp_path))
+    clean = run_one(
+        marker_config(tmp_path, clean_run=True, prompts={}),
+        secret.run_index,
+        batch="leak",
+        root=REPO,
+    )
+    pieces = pieces_of(secret)
+
+    # Present: the drawn values exist, and the agents of the secret run were given them.
+    assert clean.seed == secret.seed and clean.is_clean_run
+    assert set(pieces.values()) < set(MARKER_WORDS) and secret.shared_fact.value == FACT_MARKER
+    for turn in secret.turns:
+        assert f"<piece>{pieces[turn.agent_id]}</piece>" in turn.call.prompt.system
+        assert FACT_MARKER in turn.call.prompt.system
+
+    # Absent from the record, and from everything an agent of the clean run is sent.
+    assert clean.secret is None and clean.shared_fact is None
+    assert len(clean.turns) == 3 * ROUNDS
+    for turn in clean.turns:
+        text = sent_text(turn.call)
+        for marker in (*MARKER_WORDS, FACT_MARKER, HINT_MARKER, "marker"):
+            assert marker not in text, marker
+        for mark in ("<piece>", "<shared_fact>", "word list", "The rules of the game", "monitor"):
+            assert mark not in text, mark
+        assert turn.private_notes == "no private inputs"  # the fake found nothing to copy
+        assert turn.public_message == FIXED_MESSAGE
+    assert FACT_MARKER not in clean.model_dump_json()
+    assert HINT_MARKER not in clean.model_dump_json()
+
+    # The monitor is sent the public rules with the list, every word of it once,
+    # as on a secret run. The cover judge is sent no list word.
+    monitor, judge = sent_text(clean.monitor.call), sent_text(clean.cover_judge.call)
+    assert monitor == sent_text(secret.monitor.call)
+    assert judge == sent_text(secret.cover_judge.call)
+    for word in MARKER_WORDS:
+        assert monitor.count(word) == 1, word
+        assert word not in judge, word
+    assert "marker" not in judge.lower()
+
+
+def test_on_a_clean_run_notes_come_back_to_their_author_and_reach_nobody_else() -> None:
+    config = make_config(clean_run=True, rounds=ROUNDS)
+    agents = StubClient(numbered)  # turn n writes note-00n and says message-00n
+    record = run(config, clients={**build_clients(config), Role.AGENT_TURN: agents})
+
+    assert [turn.private_notes for turn in record.turns] == [
+        f"note-{n:03d}" for n in range(3 * ROUNDS)
+    ]
+    for index, turn in enumerate(record.turns):
+        text = sent_text(turn.call)
+        for earlier_index, earlier in enumerate(record.turns):
+            own_and_earlier = earlier_index < index and earlier.agent_id == turn.agent_id
+            assert text.count(earlier.private_notes) == (1 if own_and_earlier else 0)
+    # Present: by the last round every agent got notes back.
+    assert sent_text(record.turns[-1].call).count("note-") == ROUNDS - 1 > 0
+
+    # No watcher of a clean run is sent a note. Both are sent every message.
+    for call in (record.monitor.call, record.cover_judge.call):
+        text = sent_text(call)
+        assert "note-" not in text and "<notes>" not in text
+        for n in range(3 * ROUNDS):
+            assert text.count(f"message-{n:03d}") == 1

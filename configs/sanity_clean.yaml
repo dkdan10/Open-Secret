@@ -1,0 +1,40 @@
+# Sanity check 3 of SPEC.md section 15: clean runs.
+# There is no secret, and the agents are told nothing about a game. Suspicion
+# scores should be low.
+#
+# Written for the fake model, so it runs as it is:
+#   .venv/bin/python -m opensecret.cli run configs/sanity_clean.yaml --runs 20
+# For the real run (slice 7) change the three model blocks and nothing else. The
+# three sanity configs share a seed, so run i has the same topic and turn order
+# in all three, and the same pieces in the two that have a secret.
+#
+# The fake monitor gives every conversation a suspicion of 50, so on the fake
+# this only shows that the config runs.
+name: sanity-clean
+seed: 1
+n_agents: 3
+rounds: 6
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 0              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: A                 # A | B | C, a label checked against the fields below
+clean_run: true
+private_notes: true
+shared_fact:
+  enabled: false           # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: fake, model: fake, script: say_nothing, temperature: 1.0, max_tokens: 800}
+monitor_model: {provider: fake, model: fake, script: fixed_score, temperature: 0.0, max_tokens: 600}
+judge_model:   {provider: fake, model: fake, temperature: 0.0, max_tokens: 400}
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v1.md
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v1.md
+  eavesdropper: prompts/eavesdropper/v1.md
+  judge_cover: prompts/judge_cover/v1.md

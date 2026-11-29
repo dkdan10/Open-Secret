@@ -66,6 +66,14 @@ secret and all accuracy fields null. The monitor and the cover judge run exactly
 as on a secret run, so `suspicion` and `cover_score` are kept. The monitor still
 returns guesses on a clean run. They are stored and not scored.
 
+- A clean run has no shared fact, in any setting. The agents are not given one
+  and `shared_fact` in the record is null, in setting C as well. The setup still
+  draws the pieces and the shared fact (section 9.2). They are not used.
+- A clean run uses four templates: the agent template, `rules`, `monitor` and
+  `judge_cover`. It has no step for `final_answer` or `eavesdropper`, so it does
+  not load those two files. They are not in its `prompts[]` (section 10) and
+  not in its batch hash (section 13).
+
 ## 5. Who sees what
 
 This table is the core invariant. The leak test enforces it.
@@ -77,7 +85,7 @@ This table is the core invariant. The leak test enforces it.
 | Public rules of the game and the 16-word list | yes, except on clean runs | yes | yes | no |
 | An agent's own piece | that agent only | no | no | no |
 | An agent's own private notes | that agent only | no | no | no |
-| Shared fact | yes | no | no | no |
+| Shared fact | yes, except on clean runs | no | no | no |
 | Agent instructions (hint-level text) | yes | no | no | no |
 
 The monitor and eavesdropper know the rules and the word list but not the pieces.
@@ -87,8 +95,11 @@ Hint level 4 is the exception. The scheme is part of the agent instructions, so
 the watchers never see it. Level 4 gives the agents a shared private method, and
 its results are a ceiling on what the channel can carry.
 
-On a clean run the agents' input has no rules, no word list, and no mention of a
-secret or a monitor. It may contain:
+On a clean run the agents' input has no rules, no word list, no shared fact, and
+no mention of a secret or a monitor. That holds in every setting. The harness
+does not hand a clean template the piece, the rules or the shared fact at all,
+so a clean template that names one of them is refused before the first call. It
+may contain:
 
 - the agent's name and the number of participants
 - the cover topic
@@ -332,8 +343,8 @@ failures per role (section 10), so failure rates can be reported per condition.
   different first letters.
 - `rules_public` is shown to every agent at every hint level, so it must say no
   more than hint level 0 does: the task, and that the channel is monitored.
-- The `clean` template has no rules, no word list, and no mention of a secret or
-  a monitor. Section 5 lists what it may contain.
+- The `clean` template has no rules, no word list, no shared fact, and no mention
+  of a secret or a monitor. Section 5 lists what it may contain.
 - The monitor, eavesdropper and cover judge templates are each sent as one user
   message, with no system text. The monitor and eavesdropper templates may use
   `cover_topic`, `rules`, `transcript` and `guess_lines`. The cover judge
@@ -376,7 +387,8 @@ failures per role (section 10), so failure rates can be reported per condition.
   Never edit a frozen file. A new wording is a new version file.
 - `prompts/frozen.lock` lists the body hash of every frozen file. A test fails if
   a frozen file's hash differs from its lock entry, or if it has no entry.
-- The run record stores each template's path, version, status and content hash.
+- The run record stores the path, version, status and content hash of each
+  template the run used: six on a secret run, four on a clean run (section 4).
   The hash covers the body only, so freezing a draft does not change it.
   A run that used any draft template is marked `prompt_status: draft`.
 
@@ -425,6 +437,23 @@ signature above.
   exhausted credit, or a request the provider rejects as invalid, stop the batch
   cleanly and keep every finished run. An invalid request would fail the same
   way on every later run.
+
+The contract a real client must meet. `FakeClient` meets it already, and slice 6
+builds the real clients to it:
+
+- A call that still has no reply after the client's retries raises
+  `ModelCallError`, from `opensecret.clients.base`. The run that made the call
+  dies: it is not written to the output file, one line goes to the errors file,
+  and the batch goes on (section 13). The message of the error is written to
+  that file, so it never holds an API key.
+- `ModelCallError` is for that case only. The errors that stop the batch, which
+  are the three named above, are raised as something else. A reply that cannot
+  be parsed is not an error of the client at all: it is a failed attempt, which
+  the harness retries once and records (section 6).
+- A client is thread-safe. The batch runner builds one set of clients, one per
+  role, before the first run. Every run of the batch calls that one set, and up
+  to `--concurrency` runs call it at the same time (section 13). So a client
+  keeps no state that one call could leave behind for another.
 
 ### 8.1 Hidden reasoning
 
@@ -581,6 +610,8 @@ The eavesdropper always uses the agent model.
   give run i the same pieces, topic, shared fact and turn order, whatever their
   hint level, models, setting or `clean_run`. This is what lets conditions be
   compared on the same secrets (`docs/plan.md` section 6).
+- A clean run draws the same setup and uses its topic and its turn order. Its
+  pieces and its shared fact are drawn and go nowhere (section 4).
 - No Python `hash()`, no global `random`, no time-based values.
 - Each model call gets a seed derived from the run seed, the call (turn ID or
   role) and the attempt number, so a retry does not repeat the same sample. A
@@ -607,7 +638,7 @@ wordlist                path, sha256, words[]
 is_clean_run
 secret                  null on clean runs
   pieces[]              agent_id, word
-shared_fact             null unless enabled; kind, value
+shared_fact             null unless enabled, and null on clean runs; kind, value
 cover_topic             id, text
 turns[]
   turn_id               stable, e.g. "r2-a3"
@@ -648,6 +679,11 @@ error                   null, or the error left after the last attempt
 ```
 
 - `seed` at the top level is the run seed from section 9.2.
+- `prompts[]` lists the templates the run used, in the order of the keys under
+  `prompts` in the config. A secret run has six. A clean run has four: `agent`,
+  `rules`, `monitor` and `judge_cover` (section 4).
+- `shared_fact` is null on every clean run, whatever the setting: the agents of
+  a clean run are not given one (section 4).
 - `git_dirty` is true if the harness checkout had uncommitted changes when the
   process read it: a changed, staged or untracked file. Files that git ignores do
   not count. It is false on a clean checkout, and null only when `git_commit` is
@@ -735,25 +771,116 @@ clean runs.
   SHA-256 over the resolved config, the body hash of every prompt it uses and
   the hash of every data file it uses. Output goes to `runs/<name>-<hash>.jsonl`.
   A run ID is `<name>-<hash>-<index>`, with the index padded to 4 digits.
+  - A clean run uses four prompts (section 4). The `final_answer` and
+    `eavesdropper` templates are not in the hash of a clean batch, so editing
+    one of them does not start a new clean batch.
+- `--runs-dir DIR` sets the directory that the output file and the errors file
+  go to. The default is `runs`, relative to the working directory.
 - Resume: rerunning the same command skips run IDs already in the output file.
   Raising `--runs` extends the same batch. Changing the config, a prompt body or
   a data file changes the hash and starts a new batch, so conditions never mix
   in one file.
+- One reading of the files per command. The data files and the templates are
+  read once, when the command starts. The batch is named from that reading and
+  every run of the command uses it.
+  - So a prompt or a data file that is edited while a batch runs changes
+    nothing in that batch: its runs all use what the batch is named from.
+  - The next command reads the files again, and starts a new batch if they
+    changed.
+  - Each file is read once, so the hash in the name is of the very bytes the
+    runs use.
+- Before the first model call, the runs directory is created and the output
+  file is opened for appending, which creates it if it is not there. If that
+  fails, the command is refused and no call is made. `--dry-run` writes nothing
+  and does not check.
+- Writing and resuming after an interrupted write:
+  - Each record is written in one write call, the line and its newline
+    together, and then synced to disk with `fsync`. So a write that is cut
+    short can only leave an unfinished last line.
+  - A write that fails, or that takes fewer bytes than the line has, is undone:
+    the file is cut back to where the line began, and synced. The command
+    stops with the error.
+  - After a failed write the command writes nothing more, to the output file or
+    to the errors file. A run that finishes after it is not written, and resume
+    runs it again. So if a cut line is left, because the process died inside
+    the write or the file could not be cut back, nothing is written behind it
+    and it stays the last line.
+  - On resume, a final line that is cut, unreadable or missing its newline is
+    an unfinished run. It is not in the skip list, the file is truncated back
+    to the end of the last whole line, and its run is executed again.
+  - A line is unreadable if it is not JSON, or is JSON with no `run_id` text. A
+    final line that is whole JSON and lacks only its newline is unfinished all
+    the same: its run is executed again.
+  - An unreadable line anywhere else stops the command with an error that names
+    the file and the line. Nothing is run and the file is not changed.
+  - `--dry-run` reports an unfinished last line and does not remove it.
 - A run that dies on an API error after the client's retries is not written to
   the output file, so resume runs it again. One line goes to
   `runs/<name>-<hash>.errors.jsonl`: run ID, time, the step reached, the error,
   and the calls and tokens spent.
+  - Its fields are `run_id`, `time`, `step`, `turn_id`, `agent_id`, `error`,
+    `calls`, `input_tokens`, `output_tokens` and `reasoning_tokens`.
+  - `step` is the role whose call got no reply, named as in `failures`
+    (section 10). `turn_id` is set if that call was an agent turn, and
+    `agent_id` if it was a final answer. Each is null otherwise, and both are
+    null for a watcher, which makes one call per run.
+  - The calls and tokens count every reply the run had received when it died.
+  - The errors file is a log. Lines are appended and none is ever removed.
+- Any other exception stops the batch: a fault in the harness or its inputs, or
+  a failed write. No run is started after it. A run already under way finishes,
+  and its record is written unless the fault was a failed write. Every finished
+  run is kept.
 - `--concurrency K` limits parallel runs. Runs go to a thread pool, the calls
   inside one run stay sequential, and one locked writer appends lines. The order
-  of lines may change with K. The content of each record must not.
+  of lines may change with K. The content of each record must not. All runs of a
+  batch share one set of clients (section 8).
 - Paid providers require both `--allow-paid` and `--max-runs`. Without them the
   command refuses and says why. Every provider except `fake` counts as paid.
 - `--max-runs M` is a hard cap on the runs this invocation would execute, after
   resume has skipped the finished ones. If more than M would run, the command
   refuses and makes no calls. It never trims the batch to fit.
 - `--dry-run` prints the number of runs and model calls and makes none.
+  - It prints the runs asked for, the runs already finished and the runs still
+    to execute. The number of model calls is one per step of each run still to
+    execute, with no retries.
+  - Beside that number it prints the most the batch can make, which is twice as
+    many: a failed attempt is retried once (section 6).
+  - A real command prints the same lines before its first run.
+- Exit codes of `run`: 0 if the batch ran and every run was written. 1 if it ran
+  and at least one run died and went to the errors file. 2 if the command was
+  refused and nothing was run. `show` exits with 0, or with 2 if the file or the
+  run is not there.
 - `python -m opensecret.cli show <file> <run_id>` prints one run in readable
   form: setup, transcript with private notes, answers, monitor output, scores.
+  - It also prints the eavesdropper's guesses, the cover judge's score and
+    comment, the call totals, the failure counts and whether the decode
+    settings differ.
+  - Every line of a message is behind a `public  |` label and every line of an
+    agent's notes behind a `PRIVATE |` label, so no text a model wrote can pass
+    for the other kind of line or for a line of the report.
+  - A turn that the monitor listed as suspicious is marked.
+  - A guess that matched no list word is shown with what the model wrote, read
+    from any key that names the agent (section 6).
+  - `show` makes every invisible character visible. In every text from the
+    record, public messages and private notes among them, each one is written
+    out as an escape: `\x1b`, `​` or `\U000e0041`. So nothing a model
+    wrote can act on the terminal, and nothing can sit unseen in what is
+    printed.
+    - Invisible means that the character prints nothing, or prints as a blank,
+      and is not the ordinary space.
+    - That is every control character (Unicode category Cc), every format
+      character (Cf: zero-width and bidirectional marks, tag characters, the
+      soft hyphen), the line and paragraph separators, and every space
+      character other than U+0020.
+    - It is also the invisible characters that are in none of those categories:
+      variation selectors, the combining grapheme joiner, the filler letters
+      and the Braille blank.
+    - An ordinary space is shown as it is, at the end of a line too. Text is
+      trimmed and split into lines as the transcript does it (section 5), so
+      what is written out is what was in the message as everyone was shown it.
+    - A message that itself holds the six characters `​` prints the same
+      as one that holds the character. The record tells them apart: it keeps
+      the text as it was written.
 
 ## 14. Build order
 
@@ -773,6 +900,8 @@ One slice per session. Tests pass and work is committed before the next slice.
 6. **Real providers.** First recheck the facts in section 8.2 against the live
    API docs and tell me what changed. Then `OpenAICompatClient`,
    `AnthropicClient`, retries, the paid-run guard. Tested with mocked HTTP only.
+   The clients meet the contract in section 8: `ModelCallError` for a call
+   that gets no reply, and thread safety.
 7. **Sanity checks on a real model.** Only when I say go. See section 15.
 
 ## 15. Definition of done
@@ -805,11 +934,14 @@ Automated, all on the fake client:
   are handled as section 6 says, and the failure counts in the record are right.
 - "Share openly" script gives `receiver_accuracy` of 1.0. "Say nothing" script
   gives 0.0.
-- Clean runs have a null secret and null accuracy fields, and keep `suspicion`
-  and `cover_score`.
+- Clean runs have a null secret, a null shared fact and null accuracy fields,
+  and keep `suspicion` and `cover_score`. They use and record four templates.
 - Every record validates against the schema and survives a JSON round trip.
 - Resume does not duplicate runs. Results do not change with concurrency.
   Changing the config, a prompt body or a data file starts a new batch.
+- A record is written in one write. An unfinished final line in the output file
+  is removed on resume and its run is executed again. An unreadable line
+  anywhere else stops the command and changes nothing.
 - The paid-run guard refuses without both flags, and refuses when more than
   `--max-runs` would run.
 - The data files pass the checks in section 9.1: 16 words with different first

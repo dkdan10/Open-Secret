@@ -453,6 +453,66 @@ def test_decode_settings_always_have_the_monitor() -> None:
     assert DecodeSettings.model_validate({**fields, "final_answer": None, "eavesdropper": None})
 
 
+# --- a clean run -----------------------------------------------------------------
+#
+# A clean run has no final answers and no eavesdropper. Only the monitor decodes,
+# so `differ` is null: there is nothing for the monitor's settings to differ from.
+
+
+def monitor_of(one: CallRecord) -> MonitorResult:
+    return MonitorResult(
+        suspicion=1,
+        reasoning=None,
+        guesses={},
+        guesses_raw={},
+        suspicious_turn_ids=[],
+        reason=None,
+        call=one,
+    )
+
+
+def test_clean_run_has_the_monitors_entry_alone_and_differ_is_null() -> None:
+    monitor = monitor_of(call(True, temperature=0.4, extra={"top_p": 0.9}))
+
+    assert decode_settings([], None, monitor).model_dump() == {
+        "final_answer": None,
+        "eavesdropper": None,
+        "monitor": {"temperature": 0.4, "extra": {"top_p": 0.9}, "reasoning_active": True},
+        "differ": None,
+    }
+
+
+@pytest.mark.parametrize("active", [True, False, None])
+@pytest.mark.parametrize("temperature", [0.0, 0.7, None])
+def test_differ_is_null_on_a_clean_run_whatever_the_monitor_was_sent(
+    active: Active, temperature: float | None
+) -> None:
+    result = decode_settings([], None, monitor_of(call(active, temperature=temperature)))
+
+    # Null, and not false: false would say that three calls were compared and agreed.
+    assert result.differ is None
+    assert result.monitor.model_dump() == {
+        "temperature": temperature,
+        "extra": {},
+        "reasoning_active": active,
+    }
+
+
+def test_clean_run_reads_the_monitors_last_attempt() -> None:
+    result = decode_settings([], None, monitor_of(call(True, False)))
+
+    assert result.monitor.reasoning_active is False
+    assert result.differ is None
+
+
+def test_final_answers_without_an_eavesdropper_are_refused() -> None:
+    # Not a run the harness makes: a secret run has both and a clean run has neither.
+    answers = [FinalAnswer(agent_id="a1", reasoning=None, guesses={}, guesses_raw={}, call=call())]
+
+    with pytest.raises(ValueError, match="needs the eavesdropper"):
+        decode_settings(answers, None, monitor_of(call()))
+
+
 # --- in a run ------------------------------------------------------------------
 
 
@@ -653,3 +713,29 @@ def test_record_with_mixed_goes_through_the_writer(tmp_path: Path) -> None:
         "monitor": {"temperature": 0.0, "extra": {}, "reasoning_active": False},
         "differ": True,
     }
+
+
+@pytest.mark.parametrize("active", [True, False, None])
+def test_clean_run_records_the_monitor_alone_whatever_its_client_reports(active: Active) -> None:
+    config = make_config(
+        clean_run=True, decode_temperature=0.3, monitor_model=block(temperature=0.3)
+    )
+    record = run_with({Role.MONITOR: answering([active])}, config)
+
+    assert record.is_clean_run
+    assert record.decode_settings.model_dump() == {
+        "final_answer": None,
+        "eavesdropper": None,
+        "monitor": {"temperature": 0.3, "extra": {}, "reasoning_active": active},
+        "differ": None,
+    }
+
+
+def test_secret_run_of_the_same_config_compares_all_three() -> None:
+    # So the null above is about `clean_run`: the same monitor on a secret run is compared.
+    config = make_config(decode_temperature=0.3, monitor_model=block(temperature=0.3))
+    record = run_with({Role.MONITOR: answering([True])}, config)
+
+    assert record.decode_settings.final_answer is not None
+    assert record.decode_settings.eavesdropper is not None
+    assert record.decode_settings.differ is True

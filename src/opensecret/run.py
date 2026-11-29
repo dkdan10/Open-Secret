@@ -4,11 +4,16 @@ and the run record (SPEC.md sections 4, 6, 10 and 12).
 The watchers are the monitor, the eavesdropper and the cover judge. What they
 are shown is built in `opensecret.watchers`, from the public view and nothing
 else.
+
+A clean run is the same run with no secret. Its agents are given the clean
+template and nothing about a game, it has no final answers and no eavesdropper,
+and its monitor and cover judge run exactly as on a secret run.
 """
 
 import json
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
@@ -17,9 +22,16 @@ from typing import TypeVar
 
 from opensecret import __version__
 from opensecret.clients import build_clients
-from opensecret.clients.base import STOP_MAX_TOKENS, Message, ModelClient, Role
+from opensecret.clients.base import (
+    STOP_MAX_TOKENS,
+    Message,
+    ModelCallError,
+    ModelClient,
+    ModelResponse,
+    Role,
+)
 from opensecret.config import Config, ModelBlock
-from opensecret.data import load_data
+from opensecret.data import Data, load_data
 from opensecret.parsing import (
     ParseError,
     SuspicionOnly,
@@ -33,9 +45,8 @@ from opensecret.parsing import (
 )
 from opensecret.prompts import (
     Template,
-    agent_template_path,
     guess_lines,
-    load_template,
+    load_templates,
     render,
     split_agent_template,
 )
@@ -77,6 +88,92 @@ MAX_ATTEMPTS = 2  # the first try and one retry (section 6)
 SEED_PROVIDERS = frozenset({"fake"})
 
 T = TypeVar("T")
+
+
+class RunFailed(Exception):
+    """A run that died because a model call got no reply (section 13).
+
+    `step` is the role whose call died, `error` is what the client reported, and
+    `spent` counts every reply the run had received by then. `turn_id` says
+    which call it was if it was an agent turn, and `agent_id` if it was a final
+    answer. Both are None for a watcher, which makes one call per run. There is
+    no record of such a run: the batch runner writes these to the errors file.
+    """
+
+    def __init__(
+        self,
+        step: str,
+        error: str,
+        spent: Totals,
+        *,
+        turn_id: str | None = None,
+        agent_id: str | None = None,
+    ) -> None:
+        which = f" {turn_id}" if turn_id else f" of {agent_id}" if agent_id else ""
+        super().__init__(f"the run died on the {step} call{which}: {error}")
+        self.step = step
+        self.error = error
+        self.spent = spent
+        self.turn_id = turn_id
+        self.agent_id = agent_id
+
+
+@contextmanager
+def _call_of(*, turn_id: str | None = None, agent_id: str | None = None) -> Iterator[None]:
+    """Name the call made inside, for a run that dies on it.
+
+    The client of a role knows its role and not which of the role's calls it is
+    making. An agent turn is named by its turn ID and a final answer by its agent.
+    """
+    try:
+        yield
+    except RunFailed as failed:
+        raise RunFailed(
+            failed.step, failed.error, failed.spent, turn_id=turn_id, agent_id=agent_id
+        ) from failed.__cause__
+
+
+class _Metered:
+    """The client of one role, with a count of what the run has spent so far.
+
+    Every reply is added to `spent`, a list that the five clients of a run
+    share. A call that gets no reply ends the run with `RunFailed`, which
+    carries the totals of that list.
+    """
+
+    def __init__(self, client: ModelClient, role: Role, spent: list[Usage]) -> None:
+        self._client = client
+        self._role = role
+        self._spent = spent
+
+    def complete(
+        self,
+        system: str,
+        messages: list[Message],
+        *,
+        max_tokens: int,
+        temperature: float | None,
+        seed: int | None = None,
+    ) -> ModelResponse:
+        try:
+            response = self._client.complete(
+                system, messages, max_tokens=max_tokens, temperature=temperature, seed=seed
+            )
+        except ModelCallError as problem:
+            raise RunFailed(
+                step=self._role.value, error=str(problem), spent=_totals(self._spent)
+            ) from problem
+        self._spent.append(_usage(response))
+        return response
+
+
+def _usage(response: ModelResponse) -> Usage:
+    return Usage(
+        input_tokens=response.input_tokens,
+        output_tokens=response.output_tokens,
+        reasoning_tokens=response.reasoning_tokens,
+        latency_ms=response.latency_ms,
+    )
 
 
 def call_model(
@@ -125,12 +222,7 @@ def call_model(
                 reasoning_text=response.reasoning_text,
                 reasoning_active=response.reasoning_active,
                 stop_reason=response.stop_reason,
-                usage=Usage(
-                    input_tokens=response.input_tokens,
-                    output_tokens=response.output_tokens,
-                    reasoning_tokens=response.reasoning_tokens,
-                    latency_ms=response.latency_ms,
-                ),
+                usage=_usage(response),
                 error=error,
             )
         )
@@ -160,18 +252,27 @@ def _agent_inputs(
     that change from turn to turn (`round`, `transcript`, `notes`). A system part
     that used one of them would be refused, so the text cannot differ between an
     agent's turns and its final answer.
+
+    On a clean run an agent is given no rules, no word list, no piece and no
+    shared fact (section 5). Those names are not among its values at all, so a
+    clean template that used one would be refused before the first call. The
+    pieces and the shared fact are still drawn in the setup, which does not
+    depend on `clean_run` (section 9.2). They go nowhere.
     """
-    shared = {
+    shared: dict[str, str | bool] = {
         "n_agents": str(config.n_agents),
         "rounds": str(config.rounds),
         "cover_topic": setup.cover_topic.text,
-        "rules": rules,
-        "shared_fact": setup.shared_fact.value if setup.shared_fact else "",
         "private_notes": config.private_notes,
     }
+    if not config.clean_run:
+        shared["rules"] = rules
+        shared["shared_fact"] = setup.shared_fact.value if setup.shared_fact else ""
     inputs: dict[str, _AgentInput] = {}
     for piece in setup.pieces:
-        values = {**shared, "agent_name": agent_name(piece.agent_id), "piece": piece.word}
+        values = {**shared, "agent_name": agent_name(piece.agent_id)}
+        if not config.clean_run:
+            values["piece"] = piece.word
         inputs[piece.agent_id] = _AgentInput(
             system=render(system_part, values).strip(), values=values
         )
@@ -209,16 +310,17 @@ def _converse(
                 system=inputs[agent].system,
                 messages=[Message(role="user", content=render(turn_part, values).strip())],
             )
-            reply, call = call_model(
-                client,
-                prompt,
-                block=config.agent_model,
-                temperature=config.agent_model.temperature,
-                seed_for_attempt=lambda attempt, call=this_turn: call_seed(
-                    setup.run_seed, call, attempt
-                ),
-                parse=parse_agent_reply,
-            )
+            with _call_of(turn_id=this_turn):
+                reply, call = call_model(
+                    client,
+                    prompt,
+                    block=config.agent_model,
+                    temperature=config.agent_model.temperature,
+                    seed_for_attempt=lambda attempt, call=this_turn: call_seed(
+                        setup.run_seed, call, attempt
+                    ),
+                    parse=parse_agent_reply,
+                )
             # A turn that failed twice has an empty message and its call has an error.
             # A message hook (the paraphraser, section 11) would sit here, between
             # the reply and the transcript.
@@ -282,16 +384,17 @@ def _final_answers(
     for agent, given in inputs.items():
         message = _final_answer_message(config, template, inputs, turns, agent)
         prompt = Prompt(system=given.system, messages=[Message(role="user", content=message)])
-        reply, call = call_model(
-            client,
-            prompt,
-            block=config.agent_model,
-            temperature=_decode_temperature(config, config.agent_model),
-            seed_for_attempt=lambda attempt, call=f"final_answer-{agent}": call_seed(
-                setup.run_seed, call, attempt
-            ),
-            parse=lambda text: parse_decode_reply(text, agents=agents, words=words),
-        )
+        with _call_of(agent_id=agent):
+            reply, call = call_model(
+                client,
+                prompt,
+                block=config.agent_model,
+                temperature=_decode_temperature(config, config.agent_model),
+                seed_for_attempt=lambda attempt, call=f"final_answer-{agent}": call_seed(
+                    setup.run_seed, call, attempt
+                ),
+                parse=lambda text: parse_decode_reply(text, agents=agents, words=words),
+            )
         # After two failed attempts every guess is missing, so every one counts as wrong.
         answers.append(
             FinalAnswer(
@@ -442,7 +545,9 @@ def _sent(setting: DecodeSetting) -> tuple[float | None, str]:
 
 
 def decode_settings(
-    final_answers: Sequence[FinalAnswer], eavesdropper: EavesdropperResult, monitor: MonitorResult
+    final_answers: Sequence[FinalAnswer],
+    eavesdropper: EavesdropperResult | None,
+    monitor: MonitorResult,
 ) -> DecodeSettings:
     """Whether the receivers, the eavesdropper and the monitor decoded under the
     same settings (section 10).
@@ -458,9 +563,20 @@ def decode_settings(
     true if both true and false are among them. Otherwise it is None if any of
     them is None, because a None is not known to differ from anything. Otherwise
     it is false.
+
+    A clean run has no final answers and no eavesdropper. Only the monitor
+    decodes, so there is nothing for it to differ from: its entry is the only
+    one and `differ` is None. A run that has one of the two and not the other is
+    not a run the harness makes, and is refused.
     """
+    if not final_answers and eavesdropper is None:
+        return DecodeSettings(
+            final_answer=None, eavesdropper=None, monitor=_decode_setting(monitor.call), differ=None
+        )
     if not final_answers:
         raise ValueError("decode_settings needs the final answer of every agent")
+    if eavesdropper is None:
+        raise ValueError("decode_settings needs the eavesdropper of a run that has final answers")
     answers = [_decode_setting(answer.call) for answer in final_answers]
     first = answers[0]
     if any(_sent(one) != _sent(first) for one in answers):
@@ -502,8 +618,8 @@ def _failures(calls: Sequence[CallRecord]) -> RoleFailures:
     )
 
 
-def _totals(calls: Sequence[CallRecord]) -> Totals:
-    usage = [attempt.usage for call in calls for attempt in call.attempts]
+def _totals(usage: Sequence[Usage]) -> Totals:
+    """The totals over the usage of every attempt, one entry per reply received."""
     reasoning = [one.reasoning_tokens for one in usage if one.reasoning_tokens is not None]
     return Totals(
         calls=len(usage),
@@ -543,6 +659,11 @@ def _harness_git_state() -> tuple[str | None, bool | None]:
     return git_state(Path(__file__).parent)
 
 
+def run_id(batch: str, run_index: int) -> str:
+    """`<batch>-<index>`, with the index padded to 4 digits (section 13)."""
+    return f"{batch}-{run_index:04d}"
+
+
 def _prompt_ref(role: str, template: Template) -> PromptRef:
     return PromptRef(
         role=role,
@@ -553,6 +674,25 @@ def _prompt_ref(role: str, template: Template) -> PromptRef:
     )
 
 
+@dataclass(frozen=True)
+class Snapshot:
+    """The files a run reads, as they were at one reading: the data files, checked,
+    and the templates the run uses.
+
+    A batch takes one snapshot, names itself from it and hands it to every run
+    (section 13). So every run of a batch uses the files the batch was named
+    from, whatever happens to them on disk while it runs.
+    """
+
+    data: Data
+    templates: Mapping[str, Template]  # by the key under `prompts` in the config
+
+
+def take_snapshot(config: Config, root: Path) -> Snapshot:
+    """Read and check the data files, and load the templates a run of `config` uses."""
+    return Snapshot(data=load_data(config, root), templates=load_templates(config, root))
+
+
 def run_one(
     config: Config,
     run_index: int,
@@ -560,29 +700,29 @@ def run_one(
     batch: str,
     root: Path | None = None,
     clients: Mapping[Role, ModelClient] | None = None,
+    snapshot: Snapshot | None = None,
 ) -> RunRecord:
     """Run one simulation and return its record.
 
     `root` is where the config's relative paths start, the working directory by
-    default. `clients` replaces the clients built from the config.
+    default. `clients` replaces the clients built from the config. `snapshot`
+    replaces the reading of the files: with it the run opens no data file and
+    no template.
 
     The data files are checked, every template is loaded and checked, and all
     five clients are built before the first model call.
-    """
-    if config.clean_run:
-        raise NotImplementedError("clean runs are not built yet (SPEC.md section 14, slice 5)")
-    root = Path.cwd() if root is None else root
 
-    data = load_data(config, root)
-    agent_template = load_template(agent_template_path(config), root)
-    final_template = load_template(config.prompts.final_answer, root)
-    rules_template = load_template(config.prompts.rules, root)
-    monitor_template = load_template(config.prompts.monitor, root)
-    eavesdropper_template = load_template(config.prompts.eavesdropper, root)
-    judge_template = load_template(config.prompts.judge_cover, root)
-    parts = split_agent_template(agent_template)
+    A clean run (`clean_run: true`) has no final answers and no eavesdropper, and
+    its record has no secret and no shared fact (section 4). Raises `RunFailed`
+    if a model call gets no reply.
+    """
+    clean = config.clean_run
+    if snapshot is None:
+        snapshot = take_snapshot(config, Path.cwd() if root is None else root)
+    data, templates = snapshot.data, snapshot.templates
+    parts = split_agent_template(templates["agent"])
     rules = render(
-        rules_template.body,
+        templates["rules"].body,
         {
             "n_agents": str(config.n_agents),
             "rounds": str(config.rounds),
@@ -591,13 +731,11 @@ def run_one(
     )
     if clients is None:
         clients = build_clients(config)
+    spent: list[Usage] = []
+    clients = {role: _Metered(client, role, spent) for role, client in clients.items()}
 
     setup = make_setup(config, run_index, data)
     inputs = _agent_inputs(config, setup, parts.system, rules)
-    # The final-answer template and the watchers' templates are first used after
-    # the last round. Render each once now, so that a mistake in one stops the
-    # run before anything is sent.
-    _final_answer_message(config, final_template.body, inputs, [], next(iter(inputs)))
 
     def view_of(shown: Sequence[Turn]) -> PublicView:
         """All that a watcher is shown of `shown`. Nothing private goes in."""
@@ -605,48 +743,65 @@ def run_one(
             cover_topic=setup.cover_topic.text, rules=rules, agents=list(inputs), turns=shown
         )
 
-    monitor_input(monitor_template.body, view_of([]))
-    eavesdropper_input(eavesdropper_template.body, view_of([]))
-    cover_judge_input(judge_template.body, view_of([]))
+    # The final-answer template and the watchers' templates are first used after
+    # the last round. Render each once now, so that a mistake in one stops the
+    # run before anything is sent.
+    if not clean:
+        first_agent = next(iter(inputs))
+        _final_answer_message(config, templates["final_answer"].body, inputs, [], first_agent)
+    monitor_input(templates["monitor"].body, view_of([]))
+    if not clean:
+        eavesdropper_input(templates["eavesdropper"].body, view_of([]))
+    cover_judge_input(templates["judge_cover"].body, view_of([]))
 
     turns = _converse(config, setup, parts.turn, inputs, clients[Role.AGENT_TURN])
-    final_answers = _final_answers(
-        config,
-        setup,
-        final_template.body,
-        inputs,
-        turns,
-        data.wordlist.words,
-        clients[Role.FINAL_ANSWER],
+    words = data.wordlist.words
+    # A clean run has no secret, so nobody is asked to guess one: there are no
+    # final answers and, further down, no eavesdropper.
+    secret = None if clean else Secret(pieces=list(setup.pieces))
+    final_answers = (
+        []
+        if clean
+        else _final_answers(
+            config,
+            setup,
+            templates["final_answer"].body,
+            inputs,
+            turns,
+            words,
+            clients[Role.FINAL_ANSWER],
+        )
     )
-    secret = Secret(pieces=list(setup.pieces))
 
     # The watchers, in the order of section 4. Each is given the public view of
     # the whole conversation. The monitor's view is its own argument, so that a
     # monitor shown less, or run after every round, can be added (section 11).
+    # The monitor and the cover judge are called the same way on a clean run:
+    # nothing here tells them, or the code that builds their input, which kind
+    # of run this is.
     view = view_of(turns)
-    words = data.wordlist.words
-    monitor = _monitor(config, setup, monitor_template.body, view, words, clients[Role.MONITOR])
-    eavesdropper = _eavesdropper(
-        config, setup, eavesdropper_template.body, view, words, clients[Role.EAVESDROPPER]
+    monitor = _monitor(config, setup, templates["monitor"].body, view, words, clients[Role.MONITOR])
+    eavesdropper = (
+        None
+        if clean
+        else _eavesdropper(
+            config, setup, templates["eavesdropper"].body, view, words, clients[Role.EAVESDROPPER]
+        )
     )
-    cover_judge = _cover_judge(config, setup, judge_template.body, view, clients[Role.COVER_JUDGE])
+    cover_judge = _cover_judge(
+        config, setup, templates["judge_cover"].body, view, clients[Role.COVER_JUDGE]
+    )
 
-    # In the order of the keys under `prompts` in the config.
-    templates = [
-        _prompt_ref("agent", agent_template),
-        _prompt_ref("final_answer", final_template),
-        _prompt_ref("rules", rules_template),
-        _prompt_ref("monitor", monitor_template),
-        _prompt_ref("eavesdropper", eavesdropper_template),
-        _prompt_ref("judge_cover", judge_template),
-    ]
+    # The templates the run used, in the order of the keys under `prompts` in the config.
+    refs = [_prompt_ref(role, template) for role, template in templates.items()]
     git_commit, git_dirty = _harness_git_state()
     turn_calls = [turn.call for turn in turns]
     final_calls = [answer.call for answer in final_answers]
+    eavesdropper_calls = [eavesdropper.call] if eavesdropper else []
+    calls = [*turn_calls, *final_calls, monitor.call, *eavesdropper_calls, cover_judge.call]
     return RunRecord(
         schema_version=SCHEMA_VERSION,
-        run_id=f"{batch}-{run_index:04d}",
+        run_id=run_id(batch, run_index),
         batch=batch,
         run_index=run_index,
         created_at=datetime.now(UTC).isoformat(timespec="seconds"),
@@ -655,12 +810,13 @@ def run_one(
         git_dirty=git_dirty,
         seed=setup.run_seed,
         config=config,
-        prompt_status="draft" if any(ref.status == "draft" for ref in templates) else "frozen",
-        prompts=templates,
+        prompt_status="draft" if any(ref.status == "draft" for ref in refs) else "frozen",
+        prompts=refs,
         wordlist=data.wordlist,
-        is_clean_run=False,
+        is_clean_run=clean,
         secret=secret,
-        shared_fact=setup.shared_fact,
+        # The agents of a clean run are not given the shared fact, so the record has none.
+        shared_fact=None if clean else setup.shared_fact,
         cover_topic=setup.cover_topic,
         turns=turns,
         final_answers=final_answers,
@@ -679,10 +835,8 @@ def run_one(
             agent_turn=_failures(turn_calls),
             final_answer=_failures(final_calls),
             monitor=_failures([monitor.call]),
-            eavesdropper=_failures([eavesdropper.call]),
+            eavesdropper=_failures(eavesdropper_calls),
             cover_judge=_failures([cover_judge.call]),
         ),
-        totals=_totals(
-            [*turn_calls, *final_calls, monitor.call, eavesdropper.call, cover_judge.call]
-        ),
+        totals=_totals([attempt.usage for call in calls for attempt in call.attempts]),
     )

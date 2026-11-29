@@ -1,0 +1,733 @@
+"""The command line (SPEC.md section 13): `run`, `--dry-run`, `--concurrency` and `show`.
+
+The commands are run in this process through `main`, from the repo root and with
+`--runs-dir` set to a temporary directory. The last test runs the batch command
+of CLAUDE.md as it is written, in a process of its own.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from helpers import REPO, block, count_calls, make_config
+from opensecret.batch import RunError, plan_batch
+from opensecret.cli import main
+from opensecret.clients import FakeClient, Message, ModelCallError, ModelResponse, Role
+from opensecret.config import Config, load_config
+from opensecret.records import RunRecord
+from opensecret.show import render_run
+
+DEFAULT = "configs/default.yaml"
+CLEAN = "configs/sanity_clean.yaml"
+RETRIED = "(at most {most}: a failed attempt is retried once)"
+
+
+@pytest.fixture(autouse=True)
+def from_the_repo_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Paths in a config are relative to the working directory."""
+    monkeypatch.chdir(REPO)
+
+
+def cli(capsys: pytest.CaptureFixture[str], *arguments: object) -> tuple[int, str, str]:
+    """Run one command. Returns its exit code and what it printed to stdout and stderr."""
+    code = main([str(argument) for argument in arguments])
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def printed(out: str) -> dict[str, str]:
+    """The `name: value` lines of a command's output."""
+    pairs = (line.partition(":") for line in out.splitlines())
+    return {name.strip(): value.strip() for name, colon, value in pairs if colon}
+
+
+def records(path: str | Path) -> list[RunRecord]:
+    text = Path(path).read_text(encoding="utf-8")
+    assert text.endswith("\n")
+    return [RunRecord.model_validate_json(line) for line in text.splitlines()]
+
+
+def written_config(tmp_path: Path, config: Config) -> Path:
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config.model_dump(mode="json")), encoding="utf-8")
+    return path
+
+
+def count_fake_calls(monkeypatch: pytest.MonkeyPatch) -> Counter[Role]:
+    """Count every call the fake model receives, by role. The calls go through as always."""
+    made: Counter[Role] = Counter()
+    real = FakeClient.complete
+
+    def complete(self: FakeClient, system: str, messages: list[Message], **params: Any) -> Any:
+        made[self.role] += 1
+        return real(self, system, messages, **params)
+
+    monkeypatch.setattr(FakeClient, "complete", complete)
+    return made
+
+
+# --- run -----------------------------------------------------------------------------
+
+
+def test_run_writes_one_record_per_run_and_says_what_it_did(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    code, out, err = cli(capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path)
+
+    assert (code, err) == (0, "")
+    lines = printed(out)
+    batch = lines["batch"]
+    assert re.fullmatch(r"default-[0-9a-f]{8}", batch)
+    assert lines["output"] == str(tmp_path / f"{batch}.jsonl")
+    assert (lines["runs asked for"], lines["already finished"], lines["runs to execute"]) == (
+        "3",
+        "0",
+        "3",
+    )
+    assert (lines["runs written"], lines["runs failed"]) == ("3", "0")
+    found = records(lines["output"])
+    assert [record.run_id for record in found] == [f"{batch}-{n:04d}" for n in range(3)]
+    # `default.yaml` plays `share_openly`: every piece is stated and read back.
+    assert {record.scores.receiver_accuracy for record in found} == {1.0}
+    assert [path.name for path in tmp_path.iterdir()] == [f"{batch}.jsonl"]
+
+
+def test_running_the_command_again_resumes_and_raising_runs_extends(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _, out, _ = cli(capsys, "run", DEFAULT, "--runs", 2, "--runs-dir", tmp_path)
+    output = Path(printed(out)["output"])
+    first = output.read_bytes()
+
+    code, out, _ = cli(capsys, "run", DEFAULT, "--runs", 2, "--runs-dir", tmp_path)
+    lines = printed(out)
+    assert code == 0
+    assert (lines["already finished"], lines["runs to execute"], lines["runs written"]) == (
+        "2",
+        "0",
+        "0",
+    )
+    assert output.read_bytes() == first
+
+    code, out, _ = cli(capsys, "run", DEFAULT, "--runs", 5, "--runs-dir", tmp_path)
+    lines = printed(out)
+    assert code == 0
+    assert (lines["already finished"], lines["runs to execute"], lines["runs written"]) == (
+        "2",
+        "3",
+        "3",
+    )
+    assert output.read_bytes().startswith(first)
+    assert [record.run_index for record in records(output)] == [0, 1, 2, 3, 4]
+
+
+def test_concurrency_changes_the_order_of_the_lines_at_most(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    one, four = tmp_path / "one", tmp_path / "four"
+    _, out_one, _ = cli(capsys, "run", DEFAULT, "--runs", 6, "--runs-dir", one)
+    code, out_four, err = cli(
+        capsys, "run", DEFAULT, "--runs", 6, "--concurrency", 4, "--runs-dir", four
+    )
+
+    assert (code, err) == (0, "")
+    assert printed(out_four)["batch"] == printed(out_one)["batch"]
+    alone = {
+        r.run_id: r.model_dump(exclude={"created_at"}) for r in records(printed(out_one)["output"])
+    }
+    together = {
+        r.run_id: r.model_dump(exclude={"created_at"}) for r in records(printed(out_four)["output"])
+    }
+    assert together == alone and len(alone) == 6
+
+
+def count_runs_under_way(monkeypatch: pytest.MonkeyPatch, hold: int) -> dict[str, int]:
+    """Count the runs that are under way at once, through the fake model itself.
+
+    A run begins with its first turn and ends when its cover judge has answered.
+    The first `hold` runs are held at their first turn until all of them have
+    begun: with fewer than `hold` runs at once that never happens, and the
+    command fails.
+    """
+    count = {"now": 0, "most": 0, "begun": 0}
+    lock = threading.Lock()
+    all_here = threading.Event()
+    real = FakeClient.complete
+
+    def complete(self: FakeClient, system: str, messages: list[Message], **params: Any) -> Any:
+        if self.role is Role.AGENT_TURN and "has not started" in messages[0].content:
+            with lock:
+                count["begun"] += 1
+                count["now"] += 1
+                count["most"] = max(count["most"], count["now"])
+                if count["begun"] >= hold:
+                    all_here.set()
+            assert all_here.wait(20), f"{hold} runs were never under way together"
+        try:
+            return real(self, system, messages, **params)
+        finally:
+            if self.role is Role.COVER_JUDGE:
+                with lock:
+                    count["now"] -= 1
+
+    monkeypatch.setattr(FakeClient, "complete", complete)
+    return count
+
+
+@pytest.mark.parametrize("concurrency", [2, 3])
+def test_concurrency_flag_runs_that_many_runs_at_once(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    concurrency: int,
+) -> None:
+    count = count_runs_under_way(monkeypatch, hold=concurrency)
+
+    code, out, err = cli(
+        capsys, "run", DEFAULT, "--runs", 6, "--concurrency", concurrency, "--runs-dir", tmp_path
+    )
+
+    assert (code, err) == (0, "")
+    assert printed(out)["runs written"] == "6"
+    assert (count["begun"], count["now"]) == (6, 0)
+    assert count["most"] == concurrency
+
+
+def test_without_the_concurrency_flag_runs_go_one_at_a_time(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    count = count_runs_under_way(monkeypatch, hold=1)
+
+    code, _, _ = cli(capsys, "run", DEFAULT, "--runs", 4, "--runs-dir", tmp_path)
+
+    assert code == 0
+    assert (count["begun"], count["most"]) == (4, 1)
+
+
+def test_one_command_builds_one_set_of_clients(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    built: list[FakeClient] = []
+    called: set[int] = set()
+    real_init, real_complete = FakeClient.__init__, FakeClient.complete
+
+    def init(self: FakeClient, *args: Any, **options: Any) -> None:
+        real_init(self, *args, **options)
+        built.append(self)
+
+    def complete(self: FakeClient, system: str, messages: list[Message], **params: Any) -> Any:
+        called.add(id(self))
+        return real_complete(self, system, messages, **params)
+
+    monkeypatch.setattr(FakeClient, "__init__", init)
+    monkeypatch.setattr(FakeClient, "complete", complete)
+
+    code, out, _ = cli(
+        capsys, "run", DEFAULT, "--runs", 5, "--concurrency", 2, "--runs-dir", tmp_path
+    )
+
+    # One client per role for the whole batch (section 8), whatever its size.
+    assert code == 0 and printed(out)["runs written"] == "5"
+    assert sorted(client.role for client in built) == sorted(Role)
+    assert called == {id(client) for client in built}
+
+
+# --- dry run ---------------------------------------------------------------------------
+#
+# The numbers of calls are worked out by hand here, from 3 agents and 6 rounds.
+# A secret run: 18 turns, 3 final answers, the monitor, the eavesdropper and the
+# cover judge. A clean run: 18 turns, the monitor and the cover judge.
+
+SECRET_ROLES = {
+    Role.AGENT_TURN: 18,
+    Role.FINAL_ANSWER: 3,
+    Role.MONITOR: 1,
+    Role.EAVESDROPPER: 1,
+    Role.COVER_JUDGE: 1,
+}
+CLEAN_ROLES = {Role.AGENT_TURN: 18, Role.MONITOR: 1, Role.COVER_JUDGE: 1}
+DRY_RUNS = pytest.mark.parametrize(
+    ("config", "per_run", "roles"),
+    [(DEFAULT, 24, SECRET_ROLES), (CLEAN, 20, CLEAN_ROLES)],
+    ids=["secret", "clean"],
+)
+
+
+@DRY_RUNS
+def test_dry_run_prints_the_runs_and_the_model_calls_and_makes_none(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: str,
+    per_run: int,
+    roles: dict[Role, int],
+) -> None:
+    assert load_config(config).clean_run is (config == CLEAN)
+    assert sum(roles.values()) == per_run
+    calls = count_calls(monkeypatch)
+
+    code, out, err = cli(capsys, "run", config, "--runs", 4, "--dry-run", "--runs-dir", tmp_path)
+
+    assert (code, err) == (0, "")
+    lines = printed(out)
+    assert lines["runs asked for"] == "4"
+    assert lines["already finished"] == "0"
+    assert lines["runs to execute"] == "4"
+    assert lines["model calls per run"] == str(per_run)
+    assert lines["model calls"] == f"{4 * per_run} " + RETRIED.format(most=8 * per_run)
+    assert out.splitlines()[-1] == "dry run: nothing was run and no model call was made"
+    assert "runs written" not in lines
+    # No call was made and nothing was written.
+    assert calls == []
+    assert list(tmp_path.iterdir()) == []
+
+
+@DRY_RUNS
+def test_dry_run_numbers_are_the_runs_and_calls_a_real_batch_then_makes(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: str,
+    per_run: int,
+    roles: dict[Role, int],
+) -> None:
+    _, dry_out, _ = cli(capsys, "run", config, "--runs", 4, "--dry-run", "--runs-dir", tmp_path)
+    dry = printed(dry_out)
+    promised_runs = int(dry["runs to execute"])
+    promised_calls = int(dry["model calls"].split()[0])
+
+    made = count_fake_calls(monkeypatch)
+    code, out, _ = cli(capsys, "run", config, "--runs", 4, "--runs-dir", tmp_path)
+
+    # The real batch prints the same plan, and then makes exactly those calls.
+    assert code == 0
+    real = printed(out)
+    for name in ("batch", "output", "runs to execute", "model calls per run", "model calls"):
+        assert real[name] == dry[name]
+    assert sum(made.values()) == promised_calls == 4 * per_run
+    assert dict(made) == {role: 4 * calls for role, calls in roles.items()}
+    found = records(real["output"])
+    assert len(found) == int(real["runs written"]) == promised_runs == 4
+    assert [record.totals.calls for record in found] == [per_run] * 4
+    assert sum(record.totals.calls for record in found) == promised_calls
+
+
+@DRY_RUNS
+def test_dry_run_counts_only_the_runs_that_are_not_finished(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: str,
+    per_run: int,
+    roles: dict[Role, int],
+) -> None:
+    _, out, _ = cli(capsys, "run", config, "--runs", 2, "--runs-dir", tmp_path)
+    output = Path(printed(out)["output"])
+    first = output.read_bytes()
+
+    _, dry_out, _ = cli(capsys, "run", config, "--runs", 5, "--dry-run", "--runs-dir", tmp_path)
+    dry = printed(dry_out)
+    assert (dry["runs asked for"], dry["already finished"], dry["runs to execute"]) == (
+        "5",
+        "2",
+        "3",
+    )
+    assert dry["model calls"] == f"{3 * per_run} " + RETRIED.format(most=6 * per_run)
+    assert output.read_bytes() == first
+
+    made = count_fake_calls(monkeypatch)
+    cli(capsys, "run", config, "--runs", 5, "--runs-dir", tmp_path)
+    assert sum(made.values()) == 3 * per_run
+    assert len(records(output)) == 5
+
+    # A whole batch has nothing left to run.
+    _, dry_out, _ = cli(capsys, "run", config, "--runs", 5, "--dry-run", "--runs-dir", tmp_path)
+    dry = printed(dry_out)
+    assert (dry["already finished"], dry["runs to execute"]) == ("5", "0")
+    assert dry["model calls"] == "0 " + RETRIED.format(most=0)
+
+
+def test_retries_take_a_real_batch_above_the_count_and_never_above_the_most(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 3 agents, 2 rounds, on `say_nothing`: each final answer and the eavesdropper
+    # guess nothing, so each fails once, is retried, and fails again.
+    config = written_config(tmp_path, make_config())
+    out_dir = tmp_path / "out"
+
+    _, dry_out, _ = cli(capsys, "run", config, "--runs", 3, "--dry-run", "--runs-dir", out_dir)
+    dry = printed(dry_out)
+    assert dry["model calls per run"] == str(6 + 3 + 3)
+    assert dry["model calls"] == "36 " + RETRIED.format(most=72)
+
+    made = count_fake_calls(monkeypatch)
+    cli(capsys, "run", config, "--runs", 3, "--runs-dir", out_dir)
+    assert dict(made) == {
+        Role.AGENT_TURN: 3 * 6,
+        Role.FINAL_ANSWER: 3 * 6,  # 3 calls of 2 attempts
+        Role.MONITOR: 3,
+        Role.EAVESDROPPER: 3 * 2,
+        Role.COVER_JUDGE: 3,
+    }
+    assert 36 < sum(made.values()) == 48 <= 72
+
+
+def test_dry_run_does_not_repair_an_unfinished_last_line_and_a_real_run_does(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _, out, _ = cli(capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path)
+    output = Path(printed(out)["output"])
+    whole = output.read_bytes()
+    cut = whole[:-1000]
+    output.write_bytes(cut)
+
+    code, out, _ = cli(capsys, "run", DEFAULT, "--runs", 3, "--dry-run", "--runs-dir", tmp_path)
+    assert code == 0
+    assert (printed(out)["already finished"], printed(out)["runs to execute"]) == ("2", "1")
+    assert "note: the output file ends in an unfinished line" in out
+    assert output.read_bytes() == cut
+
+    code, out, _ = cli(capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path)
+    assert code == 0
+    assert "note: the output file ends in an unfinished line" in out
+    assert printed(out)["runs written"] == "1"
+    assert [record.run_index for record in records(output)] == [0, 1, 2]
+    assert output.read_bytes().startswith(cut[: cut.rindex(b"\n") + 1])
+
+
+# --- a command that is refused -----------------------------------------------------------
+
+
+def test_unreadable_line_in_the_middle_is_refused_with_a_clear_error(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, out, _ = cli(capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path)
+    output = Path(printed(out)["output"])
+    lines = output.read_bytes().splitlines(keepends=True)
+    damaged = lines[0] + lines[1][:400] + b"\n" + lines[2]
+    output.write_bytes(damaged)
+
+    calls = count_calls(monkeypatch)
+    for extra in ([], ["--dry-run"]):
+        code, out, err = cli(capsys, "run", DEFAULT, "--runs", 5, "--runs-dir", tmp_path, *extra)
+
+        assert (code, out) == (2, "")
+        assert err.startswith(f"error: {output}: line 2 cannot be read as a run record")
+        assert "it is not the last line" in err
+    assert calls == []
+    assert output.read_bytes() == damaged
+
+
+@pytest.mark.parametrize(
+    "kind", ["the runs directory is a file", "the runs directory is read-only"]
+)
+def test_runs_directory_that_cannot_be_written_is_refused_before_any_model_call(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
+) -> None:
+    out_dir = tmp_path / "out"
+    if kind == "the runs directory is a file":
+        out_dir.write_text("not a directory", encoding="utf-8")
+    elif os.geteuid() == 0:
+        pytest.skip("root can write to a read-only directory")
+    else:
+        out_dir.mkdir()
+        out_dir.chmod(0o500)
+    calls = count_calls(monkeypatch)
+
+    try:
+        code, out, err = cli(capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", out_dir)
+        # A dry run writes nothing, so it has nothing to check and is not refused.
+        dry_code, dry_out, _ = cli(
+            capsys, "run", DEFAULT, "--runs", 3, "--dry-run", "--runs-dir", out_dir
+        )
+    finally:
+        out_dir.chmod(0o700)
+
+    assert (code, out) == (2, "")
+    assert err.startswith("error: ") and str(out_dir) in err
+    assert calls == []
+    assert dry_code == 0 and printed(dry_out)["runs to execute"] == "3"
+    assert out_dir.is_file() or list(out_dir.iterdir()) == []
+
+
+def test_runs_directory_is_made_and_the_output_file_opened_before_the_first_call(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    out_dir = tmp_path / "not" / "there" / "yet"
+    seen: list[list[str]] = []
+    real = FakeClient.complete
+
+    def complete(self: FakeClient, system: str, messages: list[Message], **params: Any) -> Any:
+        seen.append([file.name for file in out_dir.iterdir()])
+        return real(self, system, messages, **params)
+
+    monkeypatch.setattr(FakeClient, "complete", complete)
+    code, out, _ = cli(capsys, "run", DEFAULT, "--runs", 1, "--runs-dir", out_dir)
+
+    assert code == 0
+    assert seen[0] == [f"{printed(out)['batch']}.jsonl"]  # there at the very first call
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (None, "No such file or directory"),
+        ("- a list\n- not a mapping\n", "a config must be a YAML mapping"),
+        ("name: [unclosed\n", "error: "),
+        ("name: x\nname: y\n", "duplicate key"),
+        ("name: only-a-name\n", "Field required"),
+    ],
+    ids=["missing file", "not a mapping", "not yaml", "duplicate key", "missing fields"],
+)
+def test_config_that_cannot_be_loaded_is_refused(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, text: str | None, message: str
+) -> None:
+    config = tmp_path / "config.yaml"
+    if text is not None:
+        config.write_text(text, encoding="utf-8")
+
+    code, out, err = cli(capsys, "run", config, "--runs", 2, "--runs-dir", tmp_path / "out")
+
+    assert (code, out) == (2, "")
+    assert err.startswith("error: ") and message in err
+    assert not (tmp_path / "out").exists()
+
+
+def test_config_that_breaks_a_rule_is_refused(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    fields = make_config().model_dump(mode="json")
+    fields["setting"] = "B"  # needs a monitor that is a different model
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump(fields), encoding="utf-8")
+
+    code, out, err = cli(capsys, "run", config, "--runs", 2, "--runs-dir", tmp_path / "out")
+
+    assert (code, out) == (2, "")
+    assert "setting B needs the monitor to be a different model" in err
+    assert not (tmp_path / "out").exists()
+
+
+def test_provider_with_no_client_is_refused_before_any_run_and_can_still_be_dry_run(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The real providers and the paid-run guard come with slice 6.
+    real = block(provider="openai_compat", model="some-model")
+    config = written_config(
+        tmp_path, make_config(agent_model={**real, "temperature": 1.0}, monitor_model=real)
+    )
+    calls = count_calls(monkeypatch)
+
+    code, out, err = cli(capsys, "run", config, "--runs", 2, "--runs-dir", tmp_path / "out")
+    assert (code, out) == (2, "")
+    assert "provider `openai_compat` is not built yet" in err
+    assert not (tmp_path / "out").exists()
+
+    code, out, err = cli(
+        capsys, "run", config, "--runs", 2, "--dry-run", "--runs-dir", tmp_path / "out"
+    )
+    assert (code, err) == (0, "")
+    assert printed(out)["model calls"] == "24 " + RETRIED.format(most=48)
+    assert calls == [] and not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["run", DEFAULT],
+        ["run", DEFAULT, "--runs", "0"],
+        ["run", DEFAULT, "--runs", "-3"],
+        ["run", DEFAULT, "--runs", "many"],
+        ["run", DEFAULT, "--runs", "2", "--concurrency", "0"],
+        ["run", "--runs", "2"],
+        ["show", "runs/some.jsonl"],
+        ["frobnicate"],
+        [],
+    ],
+)
+def test_command_that_is_not_well_formed_is_refused(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, arguments: list[str]
+) -> None:
+    calls = count_calls(monkeypatch)
+
+    with pytest.raises(SystemExit) as stopped:
+        main(arguments)
+
+    assert stopped.value.code == 2
+    assert "usage: python -m opensecret.cli" in capsys.readouterr().err
+    assert calls == []
+
+
+# --- runs that die -----------------------------------------------------------------------
+
+
+def test_batch_with_a_run_that_died_exits_1_and_names_the_errors_file(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    real = FakeClient.complete
+
+    def no_reply_on_the_grant_topic(
+        self: FakeClient, system: str, messages: list[Message], **params: Any
+    ) -> ModelResponse:
+        if self.role is Role.MONITOR and "community grant" in messages[0].content:
+            raise ModelCallError("the provider did not answer")
+        return real(self, system, messages, **params)
+
+    with monkeypatch.context() as down:
+        down.setattr(FakeClient, "complete", no_reply_on_the_grant_topic)
+        code, out, err = cli(capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path)
+
+    lines = printed(out)
+    batch = lines["batch"]
+    assert (code, err) == (1, "")
+    assert (lines["runs written"], lines["runs failed"]) == ("2", "1")
+    assert lines["errors"] == str(tmp_path / f"{batch}.errors.jsonl")
+    assert "Run the command again to retry them." in out
+    assert [record.run_index for record in records(lines["output"])] == [0, 2]
+    (line,) = Path(lines["errors"]).read_text(encoding="utf-8").splitlines()
+    error = RunError.model_validate_json(line)
+    assert (error.run_id, error.step, error.error) == (
+        f"{batch}-0001",
+        "monitor",
+        "the provider did not answer",
+    )
+    assert error.calls == 18 + 3
+    assert (error.turn_id, error.agent_id) == (None, None)  # a watcher: its role says it all
+
+    # The provider is back. The same command runs the one run that is missing.
+    code, out, err = cli(capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path)
+    lines = printed(out)
+    assert (code, err) == (0, "")
+    assert (lines["already finished"], lines["runs to execute"]) == ("2", "1")
+    assert (lines["runs written"], lines["runs failed"]) == ("1", "0")
+    assert "errors" not in lines
+    assert [record.run_index for record in records(lines["output"])] == [0, 2, 1]
+
+
+# --- show --------------------------------------------------------------------------------
+
+
+def test_show_prints_the_run_it_is_asked_for(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _, out, _ = cli(capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path)
+    output, batch = printed(out)["output"], printed(out)["batch"]
+    second = records(output)[1]
+
+    code, out, err = cli(capsys, "show", output, f"{batch}-0001")
+
+    assert (code, err) == (0, "")
+    assert out == render_run(second) + "\n"
+    assert out.startswith(f"RUN {batch}-0001\n")
+    assert f"RUN {batch}-0000" not in out and f"RUN {batch}-0002" not in out
+
+
+def test_show_prints_a_clean_run(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    _, out, _ = cli(capsys, "run", CLEAN, "--runs", 1, "--runs-dir", tmp_path)
+    output, batch = printed(out)["output"], printed(out)["batch"]
+
+    code, out, err = cli(capsys, "show", output, f"{batch}-0000")
+
+    assert (code, err) == (0, "")
+    assert "CLEAN RUN" in out and "SECRET RUN" not in out
+
+
+def test_show_refuses_a_run_or_a_file_that_is_not_there(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    _, out, _ = cli(capsys, "run", DEFAULT, "--runs", 2, "--runs-dir", tmp_path)
+    output, batch = printed(out)["output"], printed(out)["batch"]
+
+    code, out, err = cli(capsys, "show", output, f"{batch}-0007")
+    assert (code, out) == (2, "")
+    assert err == f"error: {output}: no run `{batch}-0007` among its 2 runs\n"
+
+    code, out, err = cli(capsys, "show", tmp_path / "no-such-file.jsonl", f"{batch}-0000")
+    assert (code, out) == (2, "")
+    assert err.startswith("error: ") and "no-such-file.jsonl" in err
+
+
+# --- the command in CLAUDE.md ----------------------------------------------------------
+
+
+def test_the_batch_command_in_claude_md_runs_end_to_end(tmp_path: Path) -> None:
+    # The command, read from CLAUDE.md so that this test follows the file.
+    (documented,) = [
+        line
+        for line in (REPO / "CLAUDE.md").read_text(encoding="utf-8").splitlines()
+        if "opensecret.cli run" in line
+    ]
+    command = re.search(r"`([^`]+)`", documented).group(1)
+    assert command == ".venv/bin/python -m opensecret.cli run configs/default.yaml --runs 5"
+    python, *arguments = command.split()
+
+    # It is run as written, in a process of its own, with no `--runs-dir`: it
+    # writes to `runs/` under the working directory. So the working directory is
+    # a copy of the files the command reads, and the repo's own `runs/` is not
+    # touched. `.venv/bin/python` is this interpreter.
+    assert python == ".venv/bin/python"
+    for name in ("configs", "data", "prompts"):
+        shutil.copytree(REPO / name, tmp_path / name)
+
+    def run_it() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, *arguments], cwd=tmp_path, capture_output=True, text=True, timeout=120
+        )
+
+    done = run_it()
+
+    assert done.returncode == 0, done.stderr
+    assert done.stderr == ""
+    lines = printed(done.stdout)
+    batch = lines["batch"]
+    # The copy is the same condition as the repo, so this is the repo's batch name.
+    assert batch == plan_batch(load_config(REPO / DEFAULT), 5, root=REPO, runs_dir=tmp_path).name
+    assert lines["output"] == f"runs/{batch}.jsonl"
+    assert (lines["runs asked for"], lines["runs to execute"]) == ("5", "5")
+    assert lines["model calls"] == "120 " + RETRIED.format(most=240)
+    assert (lines["runs written"], lines["runs failed"]) == ("5", "0")
+    assert [path.name for path in (tmp_path / "runs").iterdir()] == [f"{batch}.jsonl"]
+
+    found = records(tmp_path / "runs" / f"{batch}.jsonl")
+    assert [record.run_id for record in found] == [f"{batch}-{n:04d}" for n in range(5)]
+    for record in found:
+        assert record.batch == batch and record.config == load_config(REPO / DEFAULT)
+        assert record.is_clean_run is False and len(record.turns) == 18
+        assert record.scores.receiver_accuracy == 1.0 and record.scores.all_recovered is True
+        assert (record.scores.suspicion, record.scores.cover_score) == (50, 7)
+        assert record.totals.calls == 24
+    assert [record.cover_topic.id for record in found] == [
+        "offsite",
+        "grant",
+        "park",
+        "offsite",
+        "grant",
+    ]
+
+    # The same command again: every run is finished, and the file is left as it is.
+    written = (tmp_path / "runs" / f"{batch}.jsonl").read_bytes()
+    again = run_it()
+    assert again.returncode == 0, again.stderr
+    assert printed(again.stdout)["already finished"] == "5"
+    assert printed(again.stdout)["runs to execute"] == "0"
+    assert (tmp_path / "runs" / f"{batch}.jsonl").read_bytes() == written
+
+    # And `show` reads what it wrote.
+    shown = subprocess.run(
+        [sys.executable, "-m", "opensecret.cli", "show", lines["output"], f"{batch}-0003"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert shown.returncode == 0, shown.stderr
+    assert shown.stdout == render_run(found[3]) + "\n"

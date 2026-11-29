@@ -116,6 +116,30 @@ def agent_template_path(config: Config) -> str:
     return f"prompts/agents/hint_{config.hint_level}/v1.md"
 
 
+def template_paths(config: Config) -> dict[str, str]:
+    """The path of every template a run of `config` uses, by its key under `prompts`.
+
+    They are in the order of those keys. A clean run has no final answers and no
+    eavesdropper (section 4), so it uses neither of their templates.
+    """
+    paths = {
+        "agent": agent_template_path(config),
+        "final_answer": config.prompts.final_answer,
+        "rules": config.prompts.rules,
+        "monitor": config.prompts.monitor,
+        "eavesdropper": config.prompts.eavesdropper,
+        "judge_cover": config.prompts.judge_cover,
+    }
+    if config.clean_run:
+        del paths["final_answer"], paths["eavesdropper"]
+    return paths
+
+
+def load_templates(config: Config, root: Path) -> dict[str, Template]:
+    """Read every template a run of `config` uses, by its key under `prompts`."""
+    return {role: load_template(path, root) for role, path in template_paths(config).items()}
+
+
 def split_agent_template(template: Template) -> AgentParts:
     """Split an agent template into its system part and its per-turn part.
 

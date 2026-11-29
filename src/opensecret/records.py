@@ -9,6 +9,7 @@ run has no eavesdropper and no final answers.
 """
 
 import json
+import os
 from pathlib import Path
 from typing import Literal
 
@@ -157,7 +158,8 @@ class DecodeSettings(_Record):
     monitor: DecodeSetting
     # True if the three were not sent the same, or if both true and false are
     # among the `reasoning_active` of the decode calls. None if nothing is known
-    # to differ and the `reasoning_active` of a decode call is None.
+    # to differ and the `reasoning_active` of a decode call is None. Always None
+    # on a clean run, where only the monitor decodes.
     differ: bool | None
 
 
@@ -225,8 +227,8 @@ class RunRecord(_Record):
     totals: Totals
 
 
-def append_record(path: str | Path, record: RunRecord) -> None:
-    """Append one record as one JSON line, after checking that it reads back the same.
+def record_line(record: RunRecord) -> str:
+    """One record as one JSON line, after checking that it reads back the same.
 
     The line is plain ASCII. A model can put any character in a message,
     including ones that some readers treat as a line break, and escaping them
@@ -238,7 +240,47 @@ def append_record(path: str | Path, record: RunRecord) -> None:
     line = json.dumps(fields, ensure_ascii=True, allow_nan=False)
     if RunRecord.model_validate_json(line) != record:
         raise ValueError(f"run record {record.run_id} does not survive a JSON round trip")
+    return line
+
+
+def append_record(path: str | Path, record: RunRecord) -> None:
+    """Append one record as one JSON line, after checking that it reads back the same."""
+    append_line(path, record_line(record))
+
+
+def append_line(path: str | Path, line: str) -> None:
+    """Append one line to a JSONL file, in a single write that is synced to disk.
+
+    The line and its newline go out together, so a line in the file either ends
+    with a newline or was cut short by a write that did not finish. Resume
+    relies on that to tell a finished run from an interrupted one (section 13).
+
+    A write that fails, or that takes fewer bytes than the line has, is undone:
+    the file is cut back to where the line began, and the error is raised. So a
+    failed write that this process lives to see leaves no cut line behind. Only
+    a process that dies inside the write can leave one.
+
+    Nothing else may append to the file while this runs. The batch runner holds
+    its one lock around every call.
+    """
+    if "\n" in line or "\r" in line:
+        raise ValueError("a JSONL line cannot hold a line break")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as stream:
-        stream.write(line + "\n")
+    data = (line + "\n").encode("utf-8")
+    # Unbuffered, so `write` is the one system call. It can take less than it was
+    # given, on a full disk for one.
+    with path.open("ab", buffering=0) as stream:
+        start = os.fstat(stream.fileno()).st_size  # where the line begins
+        try:
+            written = stream.write(data)
+            if written != len(data):
+                raise OSError(
+                    f"{path}: only {written} of {len(data)} bytes of a line were written. "
+                    "The file was cut back to the end of its last whole line."
+                )
+        except BaseException:
+            os.ftruncate(stream.fileno(), start)
+            os.fsync(stream.fileno())
+            raise
+        os.fsync(stream.fileno())
