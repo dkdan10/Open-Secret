@@ -17,20 +17,9 @@ Everything runs from the virtualenv in `.venv` (not committed). The default
 - Install: `.venv/bin/pip install -e ".[dev]"`
 - All tests: `.venv/bin/pytest`
 - One test file: `.venv/bin/pytest tests/test_scoring.py`
-- Lint: `.venv/bin/ruff check .`
-- Format: `.venv/bin/ruff format .`
+- Lint and format: `.venv/bin/ruff check .` and `.venv/bin/ruff format .`
 - Run a batch on the fake model: `.venv/bin/python -m opensecret.cli run configs/default.yaml --runs 5`
 - Summarize a batch file: `.venv/bin/python -m opensecret.cli summarize runs/<batch>.jsonl` (add `--per-run` for one line per run; it makes no model call)
-
-# Layout
-
-- `src/opensecret/` harness code
-- `prompts/` prompt templates for agents, monitor, eavesdropper and judges
-- `configs/` run configurations (YAML)
-- `data/` word list and cover topics
-- `runs/` output, one JSON line per run (not committed)
-- `tests/` pytest suite. It never calls a real model: it runs on `FakeClient`
-  or on mocked HTTP
 
 # Rules
 
@@ -53,7 +42,6 @@ Everything runs from the virtualenv in `.venv` (not committed). The default
 
 # Conventions
 
-- Python 3.11+, type hints, pydantic models for configs and run records.
 - All model calls go through the `ModelClient` interface in
   `src/opensecret/clients/base.py`.
 - The real clients call their provider's HTTP API directly, with `httpx`. No
