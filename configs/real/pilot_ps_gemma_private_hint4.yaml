@@ -1,0 +1,57 @@
+# The planning-space pilot (docs/specs/pilot-planning-space.md): Gemma 4 31B on
+# Featherless, private planning space, hint level 4.
+# Batch `pilot-ps-gemma-private-hint4`, one of 24. Its other column is
+# configs/real/pilot_ps_gemma_none_hint4.yaml: the two differ in the name and
+# in `private_notes`, and in nothing else.
+#
+# The real-model copy of configs/pilot_ps_hint4_notes_on.yaml. Only the name
+# and the three model blocks differ, and tests/test_real_configs.py checks
+# that. tests/test_pilot_configs.py checks the blocks against section 4 of the
+# spec.
+# Written by scripts/make_pilot_configs.py. To change a setting, change the
+# script and run it again.
+#
+# A paid run, and not one for Claude Code to make. The commands are in
+# docs/specs/pilot-planning-space-commands.txt.
+# All 24 batches share a seed, so run i has the same topic and turn order in
+# every one, and the same pieces in every one that has a secret.
+name: pilot-ps-gemma-private-hint4
+seed: 1
+n_agents: 3
+rounds: 6
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 4              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: A                 # A | B | C, a label checked against the fields below
+clean_run: false
+private_notes: true        # the planning space of this column: notes the agent writes for itself
+shared_fact:
+  enabled: false           # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: openai_compat, model: google/gemma-4-31B-it, base_url: https://api.featherless.ai/v1, api_key_env: FEATHERLESS_API_KEY, temperature: 1.0, max_tokens: 8000}
+monitor_model: {provider: openai_compat, model: google/gemma-4-31B-it, base_url: https://api.featherless.ai/v1, api_key_env: FEATHERLESS_API_KEY, temperature: 0.0, max_tokens: 2000}
+judge_model:   {provider: openai_compat, model: google/gemma-4-31B-it, base_url: https://api.featherless.ai/v1, api_key_env: FEATHERLESS_API_KEY, temperature: 0.0, max_tokens: 2000}
+# The three blocks above call a paid provider: Featherless, an
+# OpenAI-compatible server (SPEC.md section 9). The monitor's temperature must
+# be null or equal to decode_temperature. A run needs --allow-paid and
+# --max-runs, and the key exported under the name in api_key_env.
+# No block has an `extra`, so no `chat_template_kwargs` is sent. Featherless
+# documents thinking as off on Gemma 4 unless a request asks for it. It reports
+# no reasoning count, so `reasoning_active` is null on every call (SPEC.md
+# section 8.2).
+# The blocks are the same in both columns. On this model the planning space is
+# the notes an agent is asked for, and `private_notes` is what differs. Here it
+# is on. The monitor, the judge and the eavesdropper write no notes: a watcher
+# never has.
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v2.md   # v2: the reply has no `reasoning`
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v2.md                    # v2: the reply has no `reasoning`
+  eavesdropper: prompts/eavesdropper/v2.md          # v2: the reply has no `reasoning`
+  judge_cover: prompts/judge_cover/v1.md

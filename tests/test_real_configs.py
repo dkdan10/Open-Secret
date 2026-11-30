@@ -15,6 +15,11 @@ The clean control is the same step taken from the clean sanity config: a clean
 run with nothing in it that asks for reasoning or notes. It is pinned the same
 way, and so is what its agents are sent, which is the reason it exists.
 
+The 24 batches of the planning-space pilot are real configs too, each a copy of
+one of the pilot's six configs on the fake model. They are in the registry
+below, so the one rule holds for them as for every other. What is the pilot's
+own is checked in tests/test_pilot_configs.py.
+
 The files are only read here, and the probes are run on the fake model. No client
 for a real provider is built and no call to one is made.
 """
@@ -28,6 +33,7 @@ from helpers import REPO, all_calls, sent_text
 from opensecret.config import load_config
 from opensecret.prompts import template_paths
 from opensecret.run import run_one
+from pilot import ORIGINAL_OF as PILOT_ORIGINAL_OF
 
 HINT_4 = "configs/sanity_hint4.yaml"
 CLEAN = "configs/sanity_clean.yaml"
@@ -50,6 +56,8 @@ ORIGINAL_OF = {
     LUNA_PROBE: PROBE,
     LUNA_56_PROBE: PROBE,
     LUNA_CONTROL: CLEAN_PROBE,
+    # The 24 batches of the planning-space pilot, each with its fake copy.
+    **PILOT_ORIGINAL_OF,
 }
 MAY_DIFFER = {"name", "agent_model", "monitor_model", "judge_model"}
 MODEL_BLOCKS = ("agent_model", "monitor_model", "judge_model")

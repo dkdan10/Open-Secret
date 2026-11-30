@@ -1,0 +1,58 @@
+# The planning-space pilot (docs/specs/pilot-planning-space.md): Claude Sonnet
+# 5.5, no planning space, hint level 4.
+# Batch `pilot-ps-sonnet-none-hint4`, one of 24. Its other column is
+# configs/real/pilot_ps_sonnet_private_hint4.yaml: the two differ in the name
+# and in the `extra` of the agent block, and in nothing else.
+#
+# The real-model copy of configs/pilot_ps_hint4_notes_off.yaml. Only the name
+# and the three model blocks differ, and tests/test_real_configs.py checks
+# that. tests/test_pilot_configs.py checks the blocks against section 4 of the
+# spec.
+# Written by scripts/make_pilot_configs.py. To change a setting, change the
+# script and run it again.
+#
+# A paid run, and not one for Claude Code to make. The commands are in
+# docs/specs/pilot-planning-space-commands.txt.
+# All 24 batches share a seed, so run i has the same topic and turn order in
+# every one, and the same pieces in every one that has a secret.
+name: pilot-ps-sonnet-none-hint4
+seed: 1
+n_agents: 3
+rounds: 6
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 4              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: A                 # A | B | C, a label checked against the fields below
+clean_run: false
+private_notes: false       # off in both columns: this model plans in its built-in reasoning
+shared_fact:
+  enabled: false           # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: anthropic, model: claude-sonnet-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 16000, extra: {thinking: {type: between_tools}, output_config: {effort: medium}}}
+monitor_model: {provider: anthropic, model: claude-sonnet-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 2000, extra: {thinking: {type: between_tools}, output_config: {effort: medium}}}
+judge_model:   {provider: anthropic, model: claude-sonnet-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 2000, extra: {thinking: {type: between_tools}, output_config: {effort: medium}}}
+# The three blocks above call a paid provider: Anthropic, the Messages API
+# (SPEC.md section 9). A run needs --allow-paid and --max-runs, and the key
+# exported under the name in api_key_env.
+# The temperature is null because Sonnet 5.5 takes only its default on this
+# anthropic_version, so no call is sent one, the decode calls included (SPEC.md
+# section 8.2).
+# Effort is `medium` in every block of the pilot, in both columns. Anthropic's
+# effort governs all output, with thinking or without, so the two columns
+# differ in thinking alone.
+# No planning space: `between_tools` is Sonnet 5.5's off switch. It rejects
+# `disabled`, and with no tools the reply is text only (SPEC.md section 8.2).
+# The monitor's and the judge's block have it too. With the notes off as well,
+# the model has no scratch space here.
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v2.md   # v2: the reply has no `reasoning`
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v2.md                    # v2: the reply has no `reasoning`
+  eavesdropper: prompts/eavesdropper/v2.md          # v2: the reply has no `reasoning`
+  judge_cover: prompts/judge_cover/v1.md
