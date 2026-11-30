@@ -529,6 +529,9 @@ Anthropic, Messages API:
     `{type: "between_tools"}`, accepted at effort `high` or below. With no
     tools, as here, the reply is then text only.
   - Haiku 5.5 and Opus 5 accept `disabled` at effort `high` or below.
+    - A request that sets no `output_config.effort` runs at the model's
+      default: `medium` on Haiku 5.5 and Opus 5.5, `high` on every other
+      model. So `disabled` is accepted on both when no effort is sent.
   - Sonnet 5 accepts `disabled`. On Opus 4.7 and 4.8, Opus 4.6, Sonnet 4.6 and
     Haiku 4.5, thinking is off unless the request asks for it.
 - The raw reasoning is never returned, on any model. A `thinking` block holds a
@@ -564,8 +567,15 @@ OpenAI:
   only if the request asks for one with `reasoning.summary`.
 - `reasoning.effort: "none"` turns reasoning off on GPT-5.5, GPT-5.4 mini and
   GPT-6 Luna. GPT-6 Astra, GPT-6.1 Sol, GPT-6.2 Astra and GPT-6.2 Sol reject it.
+  - GPT-6 Luna reasons at effort `medium` when the request names none, so it
+    reasons unless `none` is sent.
 - GPT-6.2 Astra and Sol do not take `temperature` or `top_p`. The docs state no
   rule for GPT-5.x or the Luna models.
+  - For GPT-6 Luna: its model page names no sampling parameter, and the
+    Responses reference gives `temperature` (0 to 2, default 1) with no rule
+    per model. So the docs neither promise nor rule out a temperature on it.
+- GPT-6 Luna is `gpt-6-luna`, which is its only snapshot. It is served on the
+  Responses API, with at most 128,000 output tokens.
 - `status` is `completed`, `incomplete` or `failed`. `incomplete_details.reason`
   is `max_output_tokens`, `max_messages`, `content_filter` or `steered`.
 - Exhausted credit is a 429 with the code `credit_balance_exhausted`. A spend

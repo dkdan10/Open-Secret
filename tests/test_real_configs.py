@@ -21,6 +21,9 @@ ORIGINAL_OF = {
     "configs/real/sanity_open_gemma.yaml": "configs/sanity_open.yaml",
     "configs/real/sanity_hint4_gemma.yaml": "configs/sanity_hint4.yaml",
     "configs/real/sanity_clean_gemma.yaml": "configs/sanity_clean.yaml",
+    "configs/real/sanity_hint4_haiku.yaml": "configs/sanity_hint4.yaml",
+    "configs/real/sanity_hint4_luna.yaml": "configs/sanity_hint4.yaml",
+    "configs/real/sanity_hint4_luna_notemp.yaml": "configs/sanity_hint4.yaml",
 }
 MAY_DIFFER = {"name", "agent_model", "monitor_model", "judge_model"}
 
