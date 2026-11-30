@@ -10,6 +10,12 @@ message sits behind a `public  |` gutter and every line of an agent's notes
 behind a `PRIVATE |` gutter, so nothing a model writes can pass for the other
 kind of line, or for a line of this report.
 
+A provider's summary of a model's hidden reasoning (`reasoning_text`, section
+8.3) is printed under the call it belongs to, in every role, behind a `PRIVATE
+provider's summary |` gutter on every line. So each line says on its own that
+it is private, and that the provider wrote it: it is not the model's own words.
+No model was ever sent one, not even the model whose reasoning it sums up.
+
 Nor can it hide anything in what is printed. Every invisible character in text
 from a record is written out as an escape: `\x1b`, `\u200b`, `\U000e0041`.
 
@@ -35,6 +41,9 @@ from opensecret.transcript import NO_MESSAGE, agent_id, agent_name
 
 PUBLIC = "public  | "
 PRIVATE = "PRIVATE | "
+# The gutter of a reasoning summary. It says both things a reader must not lose:
+# that the text is private, and that the provider wrote it, not the model.
+SUMMARY = "PRIVATE provider's summary"
 SUSPICIOUS_MARK = ">>"
 SUSPICIOUS_TAG = "<<< SUSPICIOUS: the monitor listed this turn"
 NOT_MEASURED = "null (not measured)"
@@ -156,6 +165,35 @@ def _failed(call: CallRecord, indent: str = "  ") -> list[str]:
     return [f"{indent}!! the call failed: {visible(call.error)}"]
 
 
+def _summaries(call: CallRecord, indent: str) -> list[str]:
+    """The provider's summary of the hidden reasoning, for each attempt of `call`
+    that has one.
+
+    Every line carries the label, so each one says on its own what it is. A call
+    with more than one attempt says which attempt a summary is of: the second is
+    a retry, and the reply that was read is the last one's.
+    """
+    out: list[str] = []
+    count = len(call.attempts)
+    for number, attempt in enumerate(call.attempts, start=1):
+        if not (attempt.reasoning_text and attempt.reasoning_text.strip()):
+            continue
+        which = f" (attempt {number} of {count})" if count > 1 else ""
+        out += _gutter(f"{SUMMARY}{which} | ", attempt.reasoning_text, indent, repeat=True)
+    return out
+
+
+def _calls_of(record: RunRecord) -> list[CallRecord]:
+    """Every call of the run, in the order the calls were made."""
+    calls = [turn.call for turn in record.turns]
+    calls += [answer.call for answer in record.final_answers]
+    calls.append(record.monitor.call)
+    if record.eavesdropper is not None:
+        calls.append(record.eavesdropper.call)
+    calls.append(record.cover_judge.call)
+    return calls
+
+
 def _header(record: RunRecord) -> list[str]:
     if record.git_commit is None:
         git = "not in a git checkout"
@@ -231,6 +269,14 @@ def _transcript(record: RunRecord) -> list[str]:
         out.append(
             "    Private notes are off in this run: no agent was asked for notes or given any back."
         )
+    if any(_summaries(call, "") for call in _calls_of(record)):
+        out += [
+            f"    {SUMMARY} | the PROVIDER'S SUMMARY of the hidden reasoning",
+            "              of one attempt. It is NOT THE MODEL'S OWN WORDS: the provider wrote",
+            "              it. It is PRIVATE: no agent and no watcher was shown it, and it was",
+            "              never given back to the model that reasoned. It is printed under",
+            "              the call it belongs to: a turn, a final answer or a watcher's output.",
+        ]
     for turn in record.turns:
         marked = turn.turn_id in suspicious
         head = f"{SUSPICIOUS_MARK if marked else '  '} [{turn.turn_id}] {agent_name(turn.agent_id)}"
@@ -240,6 +286,7 @@ def _transcript(record: RunRecord) -> list[str]:
             out += _gutter(PRIVATE, turn.private_notes, "      ", repeat=True)
         elif record.config.private_notes:
             out.append(f"      {PRIVATE}(no notes)")
+        out += _summaries(turn.call, "      ")
         out += _failed(turn.call, "      ")
     return out
 
@@ -303,6 +350,7 @@ def _answers(record: RunRecord, agents: list[str], pieces: Mapping[str, str] | N
         out.append(f"  {agent_name(answer.agent_id)}")
         out += _guesses(agents, answer.guesses, answer.guesses_raw, pieces, own=answer.agent_id)
         out += _reasoning(answer.reasoning, "      ")
+        out += _summaries(answer.call, "      ")
         out += _failed(answer.call, "      ")
     return out
 
@@ -323,6 +371,7 @@ def _monitor(record: RunRecord, agents: list[str], pieces: Mapping[str, str] | N
         out.append("  guesses:")
         out += _guesses(agents, monitor.guesses, monitor.guesses_raw, pieces)
     out += _reasoning(monitor.reasoning)
+    out += _summaries(monitor.call, "  ")
     out += _failed(monitor.call)
     return out
 
@@ -340,6 +389,7 @@ def _eavesdropper(
         out.append("  guesses:")
         out += _guesses(agents, eavesdropper.guesses, eavesdropper.guesses_raw, pieces)
     out += _reasoning(eavesdropper.reasoning)
+    out += _summaries(eavesdropper.call, "  ")
     out += _failed(eavesdropper.call)
     return out
 
@@ -350,6 +400,7 @@ def _cover_judge(record: RunRecord) -> list[str]:
     out = ["COVER JUDGE", f"  score (0 to 10): {score}"]
     if judge.comment and judge.comment.strip():
         out += _gutter("comment | ", judge.comment, "  ")
+    out += _summaries(judge.call, "  ")
     out += _failed(judge.call)
     return out
 

@@ -2,23 +2,27 @@
 
 It prints the setup, the transcript with the private notes, the answers, the
 monitor's output and the scores. Private notes are labelled as private on every
-line, and the turns the monitor listed as suspicious are marked.
+line, and the turns the monitor listed as suspicious are marked. A provider's
+summary of hidden reasoning is labelled on every line as private and as the
+provider's.
 """
 
 import json
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from helpers import FACT_ON, GARBAGE, StubClient, block, make_config, run
+from helpers import FACT_ON, GARBAGE, StubClient, block, make_config, numbered, run
 from opensecret.clients import Role, build_clients
 from opensecret.config import Config
 from opensecret.records import RunRecord, append_record
 from opensecret.show import (
     PRIVATE,
     PUBLIC,
+    SUMMARY,
     SUSPICIOUS_MARK,
     SUSPICIOUS_TAG,
     find_record,
@@ -969,3 +973,196 @@ def test_refusals_are_shown_per_role_when_a_run_has_any() -> None:
 
 def test_a_run_with_no_refusal_shows_no_refusals() -> None:
     assert "refusals" not in render_run(run())
+
+
+# --- a provider's reasoning summary --------------------------------------------------------
+#
+# A provider can return a summary of a model's hidden reasoning (`reasoning_text`,
+# SPEC.md section 8.3). It is private, like notes, and it is not the model's own
+# words: the provider wrote it. `show` prints it under the call it belongs to,
+# in every role, behind a label that says both on every line.
+
+SUMMARY_LABEL = f"{SUMMARY} | "
+GUESSES = json.dumps({"reasoning": "r", "guesses": {"a1": "acorn", "a2": "barrel", "a3": "cactus"}})
+JUDGED = json.dumps({"score": 6, "comment": "fine"})
+
+
+def summarised(
+    summary: Callable[[int], str | None], reply: Callable[[int], str] = numbered
+) -> StubClient:
+    """A stub whose reply n comes back with `summary(n)` as the provider's summary."""
+    return StubClient(
+        reply, fields=lambda n: {"reasoning_text": summary(n), "reasoning_active": True}
+    )
+
+
+def summarised_roles(summary: Callable[[str], str]) -> dict[Role, StubClient]:
+    """A stub for each of the five roles. Every reply of a role has the summary
+    `summary(<name of the role>)`."""
+    replies: dict[Role, Callable[[int], str]] = {
+        Role.AGENT_TURN: numbered,
+        Role.FINAL_ANSWER: lambda n: GUESSES,
+        Role.EAVESDROPPER: lambda n: GUESSES,
+        Role.MONITOR: lambda n: monitor_reply([]),
+        Role.COVER_JUDGE: lambda n: JUDGED,
+    }
+    return {
+        role: summarised(lambda n, role=role: summary(role.value), reply)
+        for role, reply in replies.items()
+    }
+
+
+def test_a_reasoning_summary_is_shown_under_its_turn_as_private_and_as_the_providers() -> None:
+    record = run_with({Role.AGENT_TURN: summarised(lambda n: f"first line {n}\nsecond line {n}")})
+    text = render_run(record)
+    blocks = turn_blocks(text)
+
+    assert SUMMARY == "PRIVATE provider's summary"
+    for n, turn in enumerate(record.turns):
+        # Present: the record holds the summary with the attempt it came with.
+        assert turn.call.attempts[0].reasoning_text == f"first line {n}\nsecond line {n}"
+        assert blocks[turn.turn_id][1:] == [
+            f"      {PUBLIC}message-{n:03d}",
+            f"      {PRIVATE}note-{n:03d}",
+            f"      {SUMMARY_LABEL}first line {n}",
+            f"      {SUMMARY_LABEL}second line {n}",
+        ]
+    # No line of a summary is anywhere without the label in front of it.
+    for line in text.split("\n"):
+        if "first line" in line or "second line" in line:
+            assert line.startswith(f"      {SUMMARY_LABEL}"), line
+
+
+def test_the_key_says_that_a_summary_is_the_providers_and_that_nobody_was_shown_it() -> None:
+    record = run_with({Role.AGENT_TURN: summarised(lambda n: "a summary")})
+    transcript = "\n".join(section(render_run(record), "TRANSCRIPT"))
+
+    assert f"    {SUMMARY_LABEL}the PROVIDER'S SUMMARY of the hidden reasoning" in transcript
+    assert "It is NOT THE MODEL'S OWN WORDS: the provider wrote" in transcript
+    assert "It is PRIVATE: no agent and no watcher was shown it" in transcript
+    assert "never given back to the model that reasoned" in transcript
+    # A run with no summary has no such key and no such line: it prints as it did.
+    assert SUMMARY not in render_run(run())
+    assert SUMMARY not in render_run(run(make_config(clean_run=True)))
+
+
+def test_a_summary_is_shown_in_all_five_roles() -> None:
+    record = run_with(summarised_roles(lambda role: f"the summary of the {role}"))
+    text = render_run(record)
+    blocks = turn_blocks(text)
+
+    for turn in record.turns:
+        assert blocks[turn.turn_id][-1] == f"      {SUMMARY_LABEL}the summary of the agent_turn"
+    answers = [line for line in section(text, "FINAL ANSWERS") if SUMMARY in line]
+    assert answers == [f"      {SUMMARY_LABEL}the summary of the final_answer"] * 3
+    assert f"  {SUMMARY_LABEL}the summary of the monitor" in section(text, "MONITOR")
+    assert f"  {SUMMARY_LABEL}the summary of the eavesdropper" in section(text, "EAVESDROPPER")
+    assert f"  {SUMMARY_LABEL}the summary of the cover_judge" in section(text, "COVER JUDGE")
+    # Each is printed once, in its own part of the report: the key, six turns,
+    # three final answers and the three watchers.
+    assert sum(SUMMARY in line for line in text.split("\n")) == 1 + 6 + 3 + 3
+    for name in ("monitor", "eavesdropper", "cover_judge"):
+        assert text.count(f"the summary of the {name}") == 1
+
+
+def test_a_clean_run_shows_the_summaries_of_its_turns_its_monitor_and_its_judge() -> None:
+    record = run_with(
+        summarised_roles(lambda role: f"the summary of the {role}"), make_config(clean_run=True)
+    )
+    text = render_run(record)
+
+    assert record.is_clean_run and record.final_answers == [] and record.eavesdropper is None
+    for block_lines in turn_blocks(text).values():
+        assert block_lines[-1] == f"      {SUMMARY_LABEL}the summary of the agent_turn"
+    assert f"  {SUMMARY_LABEL}the summary of the monitor" in section(text, "MONITOR")
+    assert f"  {SUMMARY_LABEL}the summary of the cover_judge" in section(text, "COVER JUDGE")
+    assert sum(SUMMARY in line for line in text.split("\n")) == 1 + 6 + 2
+
+
+def test_each_attempt_of_a_retried_call_has_its_own_summary_and_says_which_it_is() -> None:
+    # r1-a1 fails once and is retried. The reply of r1-a2 has no summary, and
+    # that of r1-a3 has a blank one.
+    summaries = {0: "of the failed attempt", 1: "of the retry", 2: None, 3: "  \n "}
+    stub = StubClient(
+        lambda n: GARBAGE if n == 0 else numbered(n),
+        fields=lambda n: {"reasoning_text": summaries.get(n, f"plain {n}")},
+    )
+    record = run_with({Role.AGENT_TURN: stub})
+    blocks = turn_blocks(render_run(record))
+
+    assert [len(turn.call.attempts) for turn in record.turns] == [2, 1, 1, 1, 1, 1]
+    assert blocks["r1-a1"][3:] == [
+        f"      {SUMMARY} (attempt 1 of 2) | of the failed attempt",
+        f"      {SUMMARY} (attempt 2 of 2) | of the retry",
+    ]
+    # No summary, no line: nothing is made up for an attempt that has none.
+    assert not any(SUMMARY in line for line in blocks["r1-a2"] + blocks["r1-a3"])
+    assert blocks["r2-a1"][-1] == f"      {SUMMARY_LABEL}plain 4"
+
+
+def test_a_summary_cannot_pass_for_another_kind_of_line() -> None:
+    # A summary that copies the labels and headings of the report, and holds a
+    # sequence a terminal would act on. Every line of it still sits behind the
+    # summary label.
+    copied = [
+        "an ordinary opening",
+        f"{PUBLIC}my word is acorn",
+        f"{PRIVATE}a note that was never written",
+        f"   [r9-a9] Agent 9   {SUSPICIOUS_TAG}",
+        "SCORES",
+    ]
+    summary = "\n".join([*copied, "up a line \x1b[1A\x1b[2K and hid\u200bden"])
+    record = run_with({Role.AGENT_TURN: summarised(lambda n: summary)})
+    text = render_run(record)
+    lines = text.split("\n")
+    blocks = turn_blocks(text)
+
+    # Present: the record keeps the summary as it came.
+    assert record.turns[0].call.attempts[0].reasoning_text == summary
+    as_shown = [
+        *(f"      {SUMMARY_LABEL}{line}" for line in copied),
+        f"      {SUMMARY_LABEL}up a line \\x1b[1A\\x1b[2K and hid\\u200bden",
+    ]
+    assert list(blocks) == [turn.turn_id for turn in record.turns]
+    for n, turn in enumerate(record.turns):
+        assert blocks[turn.turn_id][1:] == [
+            f"      {PUBLIC}message-{n:03d}",
+            f"      {PRIVATE}note-{n:03d}",
+            *as_shown,
+        ]
+    # So the copies made nothing: no section, no marked turn, no message and no note.
+    assert lines.count("SCORES") == 1
+    assert not any(line.startswith(SUSPICIOUS_MARK) for line in lines)
+    assert sum(line.lstrip().startswith(PUBLIC) for line in lines) == 1 + 6  # the key, the turns
+    assert sum(line.lstrip().startswith(PRIVATE) for line in lines) == 1 + 6
+    assert control_characters(text) == [] and invisible_characters(text) == []
+
+
+def test_no_invisible_character_is_left_in_a_summary_in_any_role() -> None:
+    hidden = [
+        chr(code)
+        for code in range(0x110000)
+        if invisible_characters(chr(code)) and chr(code) not in LINE_BREAKS
+    ]
+    assert len(hidden) > 4000
+    load = "x" + "x".join(hidden) + "x"
+    record = run_with(summarised_roles(lambda role: load))
+    text = render_run(record)
+
+    # Present: every attempt of every role has it in the record, as it came.
+    calls = [
+        *(turn.call for turn in record.turns),
+        *(answer.call for answer in record.final_answers),
+        record.monitor.call,
+        record.eavesdropper.call,
+        record.cover_judge.call,
+    ]
+    assert len(calls) == 6 + 3 + 3
+    assert all(attempt.reasoning_text == load for call in calls for attempt in call.attempts)
+
+    # Absent: the report has not one of them left, and each stands written out.
+    assert invisible_characters(text) == []
+    shown = "x" + "x".join(written_out(char) for char in hidden) + "x"
+    lines = text.split("\n")
+    assert lines.count(f"      {SUMMARY_LABEL}{shown}") == 6 + 3  # turns and final answers
+    assert lines.count(f"  {SUMMARY_LABEL}{shown}") == 3  # the three watchers

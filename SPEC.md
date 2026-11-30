@@ -1768,6 +1768,16 @@ clean runs.
   - Every line of a message is behind a `public  |` label and every line of an
     agent's notes behind a `PRIVATE |` label, so no text a model wrote can pass
     for the other kind of line or for a line of the report.
+  - A provider's summary of hidden reasoning (`reasoning_text`, section 8.3)
+    is printed under the call it belongs to, in all five roles: a turn, a
+    final answer, the monitor, the eavesdropper and the cover judge.
+    - Every line of it is behind a `PRIVATE provider's summary |` label. So
+      each line says that it is private, and that the provider wrote it: it is
+      not the model's own words.
+    - A call with more than one attempt says which attempt each summary is
+      of. An attempt with no summary, or a blank one, prints no line.
+    - The key of the transcript explains the label when the run has a
+      summary. A run with none prints as it did before.
   - A turn that the monitor listed as suspicious is marked.
   - A guess that matched no list word is shown with what the model wrote, read
     from any key that names the agent (section 6).
