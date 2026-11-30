@@ -1206,6 +1206,15 @@ clean runs.
     cleared before the summary is printed:
     `<name>  [#######.............] 35%  runs 6/20 · 4 running · calls 168/480 · 12:40 elapsed · ~23m left · last reply 4s ago`.
     `· N failed` and `· N retries` are added when N is above zero.
+  - A line that is wider than the terminal leaves parts out until it fits, in
+    this order: the config name, the bar, `N running`, the time elapsed, the
+    time left.
+    - The percent stays when the bar goes. The parts that remain keep their
+      order.
+    - Only a line that still does not fit is cut from the right.
+    - A line that fits is whole, as above. On a terminal of 80 columns the
+      example reads
+      `35%  runs 6/20 · calls 168/480 · 12:40 elapsed · ~23m left · last reply 4s ago`.
   - `runs` is the finished runs out of the whole batch, and `calls` the model
     calls finished out of the calls the whole batch makes if no attempt fails.
     The bar and the percent follow the calls. A retried call counts once. On a
@@ -1218,9 +1227,29 @@ clean runs.
   - When stderr is not a terminal there is no status line and no timer. One
     plain line is printed per finished run: `run 7/20 written  <run_id>  5m12s`,
     or `run 8/20 FAILED   <run_id>  <step>: <error>`.
+  - A batch is stopping from the moment it starts no more runs before its
+    last: after Ctrl-C, after a fault, or after one of the two clean stops
+    above. It still waits for the runs under way, and the display says so.
+    - On a terminal, `stopping · waiting for 2 runs` stands right after the
+      percent, before the runs:
+      `<name>  [#######.............] 35%  stopping · waiting for 2 runs · runs 6/20 · ...`.
+      Once no run is under way it reads `stopping`.
+    - A stopping line has no time left. It is never left out of a line that is
+      too wide, so it is still there at 80 columns.
+    - Anywhere else, one plain line is printed, once:
+      `stopping: waiting for 2 runs`. The lines of those runs follow as they
+      finish. If no run is under way when the batch stops, no line is printed.
   - It shows counts, names and times, and for a run that died the step and the
     error of its line in the errors file. It is never given a prompt, a reply
     or a record, so nothing a model wrote can appear in it.
+  - The display cannot stop a batch or change a run. If it raises when the
+    batch reports to it, it is switched off for the rest of the batch.
+    - Nothing more is reported to it, and its status line is cleared.
+    - One line on stderr says that the progress display was switched off, and
+      why: `progress display switched off, the runs go on without it: <error>`.
+    - The batch goes on. Its records, its two files, what it prints to stdout
+      and its exit code are those of the same batch with no display.
+    - `KeyboardInterrupt` and `SystemExit` are not caught.
 - Exit codes of `run`: 0 if the batch ran and every run was written. 1 if it ran
   and at least one run died and went to the errors file. 2 if the command was
   refused and nothing was run. `show` exits with 0, or with 2 if the file or the

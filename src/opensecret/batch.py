@@ -43,6 +43,7 @@ from opensecret.run import (
     MAX_ATTEMPTS,
     RunFailed,
     RunObserver,
+    SafeObserver,
     Snapshot,
     run_id,
     run_one,
@@ -127,6 +128,14 @@ class BatchObserver(RunObserver, Protocol):
 
     Every run that starts ends in exactly one of three ways. A run that never
     started, because the batch had stopped, is not reported at all.
+
+    If it raises, it is switched off for the rest of the batch, and the batch
+    goes on as it would with no observer (`SafeObserver`).
+
+    An observer may also have a `batch_stopping()`. It is called, once at most,
+    when the batch starts no more runs before its last: after an interrupt, a
+    fault, or a stop after dead runs. Runs can still be under way then, and
+    each of them is still reported as it ends.
     """
 
     def run_started(self, run: str) -> None:
@@ -144,6 +153,43 @@ class BatchObserver(RunObserver, Protocol):
     def run_dropped(self, run: str) -> None:
         """The run is over and left nothing: a fault ended it, or a write had failed."""
         ...
+
+
+class _SafeBatchObserver(SafeObserver):
+    """The observer of a batch, made safe to report to: see `SafeObserver`."""
+
+    _observer: BatchObserver
+
+    def __init__(self, observer: BatchObserver) -> None:
+        super().__init__(observer)
+        self._told_of_stop = False
+
+    def run_started(self, run: str) -> None:
+        self._tell(lambda: self._observer.run_started(run))
+
+    def run_written(self, run: str) -> None:
+        self._tell(lambda: self._observer.run_written(run))
+
+    def run_failed(self, run: str, step: str, error: str) -> None:
+        self._tell(lambda: self._observer.run_failed(run, step, error))
+
+    def run_dropped(self, run: str) -> None:
+        self._tell(lambda: self._observer.run_dropped(run))
+
+    def batch_stopping(self) -> None:
+        """Tell the observer that the batch is stopping, if it wants to know
+        and has not been told. More than one thread can see a batch stop."""
+        with self._lock:
+            if self._told_of_stop:
+                return
+            self._told_of_stop = True
+
+        def report() -> None:
+            stopping = getattr(self._observer, "batch_stopping", None)
+            if stopping is not None:
+                stopping()
+
+        self._tell(report)
 
 
 def name_of(config: Config, snapshot: Snapshot) -> str:
@@ -347,8 +393,9 @@ def run_batch(
     failed write.
 
     `observer` is told when a run starts, how it ends, and of its calls in
-    between. It is there to show progress: the records and the two files are
-    the same with one and without.
+    between, and when the batch is stopping. It is there to show progress: the
+    records, the two files and the result are the same with one and without.
+    One that raises is switched off, and the batch goes on.
     """
     if concurrency < 1:
         raise ValueError(f"concurrency must be at least 1, not {concurrency}")
@@ -358,6 +405,8 @@ def run_batch(
     open_output(plan)
     if plan.cut_at is not None:
         _remove_unfinished_line(plan.path, plan.cut_at)
+    # Every report goes through this, so nothing the observer raises gets out.
+    safe = None if observer is None else _SafeBatchObserver(observer)
     writer = _Writer()
     stopped = threading.Event()  # set by the first fault or stop: no run starts after it
     # The runs finish in some order, and these two are of that order: how many of
@@ -366,8 +415,9 @@ def run_batch(
     dead_in_a_row = 0
     why_stopped: str | None = None
 
-    def finished(failed: RunFailed | None) -> None:
-        """Count a run that has finished, and stop the batch if it has to stop."""
+    def finished(failed: RunFailed | None) -> bool:
+        """Count a run that has finished, and stop the batch if it has to stop.
+        True if it has to."""
         nonlocal dead_in_a_row, why_stopped
         with finishing:
             reason = None
@@ -386,6 +436,7 @@ def run_batch(
                 stopped.set()
                 if why_stopped is None:  # the first reason is the one that is reported
                     why_stopped = reason
+            return reason is not None
 
     def one(run_index: int) -> bool | None:
         """Run one run and write its line.
@@ -398,9 +449,10 @@ def run_batch(
             return None
         run = run_id(plan.name, run_index)
         outcome: bool | None = None
+        stops = False  # this run died and the batch stops for it
         try:
-            if observer is not None:
-                observer.run_started(run)
+            if safe is not None:
+                safe.run_started(run)
             try:
                 record = run_one(
                     config,
@@ -409,30 +461,35 @@ def run_batch(
                     root=plan.root,
                     clients=clients,
                     snapshot=plan.snapshot,
-                    observer=observer,
+                    observer=safe,
                 )
             except RunFailed as failed:
                 # Counted before the line is written, which takes a while: if the
                 # batch has to stop, no run may start in the meantime.
-                finished(failed)
+                stops = finished(failed)
                 if writer.append(plan.errors_path, _error_line(run, failed)):
                     outcome = False
-                    if observer is not None:
-                        observer.run_failed(run, failed.step, failed.error)
+                    if safe is not None:
+                        safe.run_failed(run, failed.step, failed.error)
                 return outcome
             line = record_line(record)  # checked and serialized outside the lock
             finished(None)
             if writer.append(plan.path, line):
                 outcome = True
-                if observer is not None:
-                    observer.run_written(run)
+                if safe is not None:
+                    safe.run_written(run)
             return outcome
         except BaseException:
             stopped.set()
             raise
         finally:
-            if outcome is None and observer is not None:
-                observer.run_dropped(run)
+            if safe is not None:
+                if outcome is None:
+                    safe.run_dropped(run)
+                # Told last, when this run is no longer under way: the observer
+                # may count the runs that are.
+                if stops:
+                    safe.batch_stopping()
 
     written = failed = 0
     pool = ThreadPoolExecutor(max_workers=concurrency)
@@ -442,6 +499,14 @@ def run_batch(
             outcome = future.result()
             written += outcome is True
             failed += outcome is False
+    except BaseException:
+        # A fault in a run, which has been reported as dropped by now, or an
+        # interrupt. The runs under way are waited for below, and that can take
+        # minutes: the observer is told first, so that a display can say so.
+        stopped.set()
+        if safe is not None:
+            safe.batch_stopping()
+        raise
     finally:
         # On the way out after a fault, a stop or an interrupt: the runs still
         # queued see the flag and do nothing, and the runs under way are waited for.

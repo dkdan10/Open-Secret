@@ -12,8 +12,10 @@ and its monitor and cover judge run exactly as on a secret run.
 
 import json
 import subprocess
+import sys
+import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
@@ -74,6 +76,7 @@ from opensecret.records import (
 )
 from opensecret.scoring import score_run
 from opensecret.setup import RunSetup, call_seed, make_setup
+from opensecret.show import visible
 from opensecret.surrogates import replace_in
 from opensecret.transcript import agent_name, render_notes, render_transcript, turn_id
 from opensecret.watchers import (
@@ -89,6 +92,9 @@ MAX_ATTEMPTS = 2  # the first try and one retry (section 6)
 # Providers that are sent the call seed: the ones whose API accepts one (section
 # 8.3). The Messages API and the Responses API have no seed parameter.
 SEED_PROVIDERS = frozenset({"fake", "openai_compat"})
+
+# Characters of an observer's error that the line on stderr keeps.
+MAX_OBSERVER_ERROR_TEXT = 200
 
 T = TypeVar("T")
 
@@ -150,8 +156,9 @@ class RunObserver(Protocol):
     """Told of a run's model calls as they are made (section 13).
 
     It is given the run's ID and a count, and nothing else: no prompt, no reply
-    and no part of a record. What it does changes nothing in the run. It can be
-    called from several threads at once, one per run under way.
+    and no part of a record. What it does changes nothing in the run, and that
+    holds if it raises too: it is only ever called through a `SafeObserver`. It
+    can be called from several threads at once, one per run under way.
     """
 
     def reply_received(self, run: str) -> None:
@@ -163,11 +170,77 @@ class RunObserver(Protocol):
         ...
 
 
+class SafeObserver:
+    """An observer that cannot stop what it watches (section 13).
+
+    Every report to `observer` is made through here. If one raises, the
+    observer is switched off: it is told nothing more, and one line on stderr
+    says that the progress display was switched off and why. The run goes on as
+    it would with no observer. `KeyboardInterrupt` and `SystemExit` are not
+    faults of the observer: they are raised on.
+
+    An observer that has a `close()` is closed when it is switched off. A
+    display that redraws itself would otherwise go on showing counts that no
+    longer move, and would draw over the line on stderr.
+
+    A batch makes one of these and every run of the batch reports through it,
+    so an observer that is switched off stays off for the rest of the batch.
+    """
+
+    def __init__(self, observer: RunObserver) -> None:
+        self._observer = observer
+        self._lock = threading.Lock()
+        self._off = False
+
+    def reply_received(self, run: str) -> None:
+        self._tell(lambda: self._observer.reply_received(run))
+
+    def call_finished(self, run: str, attempts: int) -> None:
+        self._tell(lambda: self._observer.call_finished(run, attempts))
+
+    def _tell(self, report: Callable[[], None]) -> None:
+        """Make one report to the observer, unless it is switched off."""
+        if self._off:
+            return
+        try:
+            report()
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as error:
+            self._switch_off(error)
+
+    def _switch_off(self, error: BaseException) -> None:
+        with self._lock:  # runs report from several threads: the first fault is the one named
+            if self._off:
+                return
+            self._off = True
+        # Neither step may stop the run either: a `close()` that raises and a
+        # stderr that cannot be written to are passed over.
+        with suppress(Exception):
+            close = getattr(self._observer, "close", None)
+            if close is not None:
+                close()
+        with suppress(Exception):
+            why = visible(f"{type(error).__name__}: {error}")
+            if len(why) > MAX_OBSERVER_ERROR_TEXT:
+                why = why[: MAX_OBSERVER_ERROR_TEXT - 3] + "..."
+            sys.stderr.write(f"progress display switched off, the runs go on without it: {why}\n")
+            sys.stderr.flush()
+
+
+def _safe(observer: RunObserver | None) -> SafeObserver | None:
+    """`observer`, made safe to report to. The one a batch has made safe already
+    is used as it is, so that its runs share one switch."""
+    if observer is None or isinstance(observer, SafeObserver):
+        return observer
+    return SafeObserver(observer)
+
+
 @dataclass(frozen=True)
 class _Reporter:
     """Tells the observer of one run about its calls. With no observer it does nothing."""
 
-    observer: RunObserver | None
+    observer: SafeObserver | None
     run: str
 
     def reply(self) -> None:
@@ -253,7 +326,8 @@ def call_model(
     read back.
 
     `reports` is told of every reply and of the end of the call. It is told
-    counts only, and nothing it does changes what is returned.
+    counts only, and nothing it does changes what is returned, an error in the
+    observer included.
     """
     attempts: list[Attempt] = []
     parsed: T | None = None
@@ -826,7 +900,8 @@ def run_one(
     if a model call gets no reply.
 
     `observer` is told when a reply comes in and when a call is over, by the
-    run's ID. The record is the same with one and without.
+    run's ID. The record is the same with one and without, and with one that
+    raises: it is switched off, and the run goes on (`SafeObserver`).
     """
     clean = config.clean_run
     if snapshot is None:
@@ -848,7 +923,7 @@ def run_one(
 
     setup = make_setup(config, run_index, data)
     inputs = _agent_inputs(config, setup, parts.system, rules)
-    reports = _Reporter(observer, run_id(batch, run_index))
+    reports = _Reporter(_safe(observer), run_id(batch, run_index))
 
     def view_of(shown: Sequence[Turn]) -> PublicView:
         """All that a watcher is shown of `shown`. Nothing private goes in."""

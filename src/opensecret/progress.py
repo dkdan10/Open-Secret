@@ -8,6 +8,13 @@ It goes to stderr and takes one of two forms. On a terminal it is one status
 line, redrawn in place once a second by a timer thread. Anywhere else it is one
 plain line per finished run, with no carriage return and no thread.
 
+A batch that is stopping can still wait minutes for the runs under way. Both
+forms say so: the status line right after the percent, and anywhere else one
+plain line, once.
+
+On a terminal that is too narrow for the status line, the line leaves parts
+out until it fits. It is cut only when that is not enough.
+
 `Progress` is the observer that `run_batch` and `run_one` report to. It is
 given run IDs, counts, and the step and error of a run that died. It shows
 those and times, and nothing else: it never sees a prompt, a reply or a record.
@@ -15,7 +22,9 @@ those and times, and nothing else: it never sees a prompt, a reply or a record.
 Nothing here can stop a batch. An event only counts, under a lock, and on a
 terminal no event writes: the timer does. So a terminal that has stopped taking
 output holds up the timer and not the runs. A stream that cannot be written to
-is given up on, and the batch goes on without a display.
+is given up on, and the batch goes on without a display. And if an event
+raises all the same, the batch closes the display and goes on without it
+(`SafeObserver` in `opensecret.run`).
 """
 
 import os
@@ -35,6 +44,10 @@ TICK_S = 1.0  # how often the status line is redrawn
 ESTIMATE_AFTER_CALLS = 5
 ESTIMATE_AFTER_S = 10.0
 MAX_ERROR_TEXT = 200  # characters of a dead run's error that its line keeps
+# What a status line that is wider than the terminal leaves out, in this order,
+# until it fits: the config's name, the bar, the runs under way, the time the
+# command has run and the time left.
+LEFT_OUT = ("name", "bar", "running", "elapsed", "left")
 FALLBACK_COLUMNS = 80  # the width of a terminal that does not say how wide it is
 
 
@@ -53,6 +66,7 @@ class State:
     session_calls: int  # calls that returned in this session: what the rate is taken from
     started_at: float  # the clock when the command started
     last_reply_at: float | None  # the clock when a reply last came in, None before the first
+    stopping: bool = False  # no run will be started from here on: the batch is on its way out
 
 
 def clock_time(seconds: float) -> str:
@@ -95,35 +109,67 @@ def _about(seconds: float) -> str:
     return f"{hours}h{minutes:02d}m" if hours else f"{minutes}m"
 
 
+def _waiting(runs: int) -> str:
+    return f"waiting for {runs} {'run' if runs == 1 else 'runs'}"
+
+
+def stopping_line(running: int) -> str:
+    """The plain line of a batch that is stopping with `running` runs under way."""
+    return f"stopping: {_waiting(running)}"
+
+
 def status_line(state: State, now: float, width: int) -> str:
-    """The status line for `state` at the time `now`, cut to `width` characters.
+    """The status line for `state` at the time `now`, in at most `width` characters.
 
     The bar and the percent follow the calls. They are rounded down, so they
     read 100% only when every call is in, and they never pass it.
+
+    A batch that is stopping says so right after the percent, with the runs it
+    waits for while there are any. It has no time left to show: the calls that
+    are left will not be made.
+
+    A line that is wider than `width` leaves parts out until it fits, in the
+    order of `LEFT_OUT`. The parts that remain keep their order. Only a line
+    that still does not fit is cut from the right.
     """
     total = state.calls_total
     done = max(0, min(state.calls, total))
     filled = done * BAR_WIDTH // total if total else BAR_WIDTH
     percent = done * 100 // total if total else 100
-    parts = [
-        f"runs {state.finished}/{state.runs}",
-        f"{state.running} running",
-        f"calls {done}/{total}",
+    bar = "#" * filled + "." * (BAR_WIDTH - filled)
+    # Each piece of the line beside what leaves it out, or None if nothing does.
+    head = [("name", f"{state.name}  "), ("bar", f"[{bar}] "), (None, f"{percent}%  ")]
+    parts: list[tuple[str | None, str]] = []
+    if state.stopping:
+        parts.append((None, "stopping"))
+        if state.running:
+            parts.append((None, _waiting(state.running)))
+    parts += [
+        (None, f"runs {state.finished}/{state.runs}"),
+        ("running", f"{state.running} running"),
+        (None, f"calls {done}/{total}"),
     ]
     if state.failed:
-        parts.append(f"{state.failed} failed")
+        parts.append((None, f"{state.failed} failed"))
     if state.retries:
-        parts.append(f"{state.retries} {'retry' if state.retries == 1 else 'retries'}")
-    parts.append(f"{clock_time(now - state.started_at)} elapsed")
-    left = time_left(state, now)
+        parts.append((None, f"{state.retries} {'retry' if state.retries == 1 else 'retries'}"))
+    parts.append(("elapsed", f"{clock_time(now - state.started_at)} elapsed"))
+    left = None if state.stopping else time_left(state, now)
     if left is not None:
-        parts.append(f"~{_about(left)} left")
+        parts.append(("left", f"~{_about(left)} left"))
     if state.last_reply_at is None:
-        parts.append("no reply yet")
+        parts.append((None, "no reply yet"))
     else:
-        parts.append(f"last reply {short(now - state.last_reply_at)} ago")
-    bar = "#" * filled + "." * (BAR_WIDTH - filled)
-    line = f"{state.name}  [{bar}] {percent}%  {' · '.join(parts)}"
+        parts.append((None, f"last reply {short(now - state.last_reply_at)} ago"))
+
+    line = ""
+    for count in range(len(LEFT_OUT) + 1):
+        out = LEFT_OUT[:count]
+        line = "".join(text for key, text in head if key not in out) + " · ".join(
+            text for key, text in parts if key not in out
+        )
+        if len(line) <= width:
+            return line
     return line[: max(0, width)]
 
 
@@ -155,7 +201,8 @@ class Progress:
     `runs` is the size of the whole batch and `finished` the runs that were in
     the output file when the command started. With `terminal` it draws the
     status line, from `start()` to `close()`. Without, it prints a line per
-    finished run. `clock` gives the time in seconds and `columns` the width of
+    finished run, and one when the batch is stopping with runs under way.
+    `clock` gives the time in seconds and `columns` the width of
     the terminal: both are passed in so that a test needs no terminal and never
     waits.
 
@@ -201,6 +248,7 @@ class Progress:
         self._under_way: dict[str, _UnderWay] = {}
         self._started_at = clock()
         self._last_reply_at: float | None = None
+        self._stopping = False
 
         self._io = threading.Lock()
         self._drawn = 0  # the length of the status line that is on the terminal
@@ -272,6 +320,7 @@ class Progress:
                 session_calls=self._session_calls,
                 started_at=self._started_at,
                 last_reply_at=self._last_reply_at,
+                stopping=self._stopping,
             )
 
     def _tick(self) -> None:
@@ -319,6 +368,20 @@ class Progress:
         # It left nothing, so it is not finished: the next command runs it again.
         with self._lock:
             self._under_way.pop(run, None)
+
+    def batch_stopping(self) -> None:
+        if self._terminal:
+            with self._lock:
+                self._stopping = True
+            return
+        # Held from the count to the write, as for a finished run: the line
+        # names the runs whose lines are still to come.
+        with self._io:
+            with self._lock:
+                first, self._stopping = not self._stopping, True
+                running = len(self._under_way)
+            if first and running and not self._closed:
+                self._write(stopping_line(running) + "\n")
 
     def _ended(self, run: str, problem: str | None) -> None:
         if self._terminal:

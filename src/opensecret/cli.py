@@ -16,7 +16,8 @@ It prints whether the same command without `--dry-run` would be refused.
 
 While a batch runs, `run` shows its progress on stderr: one status line on a
 terminal, one plain line per finished run anywhere else. `--no-progress`
-switches that off. What goes to stdout is the same either way.
+switches that off. What goes to stdout is the same either way, and the same if
+the display breaks: it is switched off and the batch goes on.
 
 `show` and `summarize` read an output file and print. Neither makes a model
 call or builds a client, and neither changes the file.

@@ -7,8 +7,10 @@ changes nothing. No test waits for time to pass: the clock is passed in.
 """
 
 import io
+import re
 import sys
 import threading
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -16,7 +18,7 @@ from typing import Any
 import pytest
 import yaml
 
-from helpers import FACT_ON, REPO, all_calls, block, make_config, sent_text
+from helpers import FACT_ON, REPO, all_calls, block, make_config, run, sent_text
 from opensecret.batch import BatchPlan, plan_batch, run_batch
 from opensecret.cli import main
 from opensecret.clients import FakeClient, Message, ModelCallError, Role
@@ -25,11 +27,14 @@ from opensecret.progress import (
     BAR_WIDTH,
     ESTIMATE_AFTER_CALLS,
     ESTIMATE_AFTER_S,
+    FALLBACK_COLUMNS,
     MAX_ERROR_TEXT,
     Progress,
     State,
     run_line,
     status_line,
+    stopping_line,
+    terminal_columns,
 )
 from opensecret.records import RunRecord
 
@@ -48,6 +53,14 @@ CALLS_BEFORE_MONITOR = 9
 def from_the_repo_root(monkeypatch: pytest.MonkeyPatch) -> None:
     """Paths in a config are relative to the working directory."""
     monkeypatch.chdir(REPO)
+
+
+@pytest.fixture(autouse=True)
+def wide_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `Terminal` cannot say how wide it is. In these tests it is 200 columns
+    wide, so the status line of a command is whole unless a test makes its
+    terminal narrow. A display that a test builds itself is given its width."""
+    monkeypatch.setattr("opensecret.progress.terminal_columns", lambda stream: 200)
 
 
 class Clock:
@@ -261,11 +274,148 @@ def test_elapsed_follows_the_clock_and_last_reply_the_last_reply() -> None:
 @pytest.mark.parametrize("width", [0, 1, 19, 40, 79, 80, 132])
 def test_line_is_cut_to_the_width(width: int) -> None:
     whole = status_line(state(failed=1, retries=2), NOW, 10_000)
+    # The line with everything left out that can be. Only this one is ever cut.
+    least = "35%  runs 6/20 · calls 168/480 · 1 failed · 2 retries · last reply 4s ago"
 
     line = status_line(state(failed=1, retries=2), NOW, width)
 
-    assert len(whole) > 132
-    assert line == whole[:width] and len(line) <= width
+    assert len(whole) > 132 and len(least) == 73
+    assert len(line) <= width
+    if width < len(least):
+        assert line == least[:width]
+    elif width < 113:
+        assert line == least
+    else:  # 132 columns: the name and the bar are left out, and nothing else
+        assert line == whole.removeprefix("sanity-open-gemma  [#######.............] ")
+        assert len(line) == 113
+
+
+# The example line, and what is left of it as the terminal gets narrower. Each
+# line leaves out one thing more than the one before it: the name, the bar, the
+# runs under way, the time the command has run, the time left.
+NARROWER = [
+    EXAMPLE,
+    "[#######.............] 35%  runs 6/20 · 4 running · calls 168/480 · 12:40 elapsed · "
+    "~23m left · last reply 4s ago",
+    "35%  runs 6/20 · 4 running · calls 168/480 · 12:40 elapsed · ~23m left · last reply 4s ago",
+    "35%  runs 6/20 · calls 168/480 · 12:40 elapsed · ~23m left · last reply 4s ago",
+    "35%  runs 6/20 · calls 168/480 · ~23m left · last reply 4s ago",
+    "35%  runs 6/20 · calls 168/480 · last reply 4s ago",
+]
+# The same for a batch that is stopping, with dead runs and retries. Those
+# three are never left out, and a stopping line has no time left to leave out.
+STOPPING = (
+    "sanity-open-gemma  [#######.............] 35%  stopping · waiting for 2 runs · runs 6/20 · "
+    "2 running · calls 168/480 · 3 failed · 1 retry · 12:40 elapsed · last reply 4s ago"
+)
+NARROWER_STOPPING = [
+    STOPPING,
+    "[#######.............] 35%  stopping · waiting for 2 runs · runs 6/20 · 2 running · "
+    "calls 168/480 · 3 failed · 1 retry · 12:40 elapsed · last reply 4s ago",
+    "35%  stopping · waiting for 2 runs · runs 6/20 · 2 running · calls 168/480 · 3 failed · "
+    "1 retry · 12:40 elapsed · last reply 4s ago",
+    "35%  stopping · waiting for 2 runs · runs 6/20 · calls 168/480 · 3 failed · 1 retry · "
+    "12:40 elapsed · last reply 4s ago",
+    "35%  stopping · waiting for 2 runs · runs 6/20 · calls 168/480 · 3 failed · 1 retry · "
+    "last reply 4s ago",
+]
+
+
+@pytest.mark.parametrize(
+    ("changes", "narrower"),
+    [
+        ({}, NARROWER),
+        ({"stopping": True, "running": 2, "failed": 3, "retries": 1}, NARROWER_STOPPING),
+    ],
+    ids=["under way", "stopping"],
+)
+def test_line_that_is_too_wide_leaves_parts_out_in_order_until_it_fits(
+    changes: dict[str, Any], narrower: list[str]
+) -> None:
+    whole, least = narrower[0], narrower[-1]
+    assert [len(line) for line in narrower] == sorted({len(line) for line in narrower})[::-1]
+
+    for width in range(len(whole) + 20):
+        line = status_line(state(**changes), NOW, width)
+
+        # The first of them that fits, and the last one cut if none does.
+        fitting = [left for left in narrower if len(left) <= width]
+        assert line == (fitting[0] if fitting else least[:width])
+        assert len(line) <= width
+
+
+def test_at_full_width_the_line_is_whole() -> None:
+    assert len(EXAMPLE) == 132
+    assert status_line(state(), NOW, 132) == EXAMPLE
+    assert status_line(state(), NOW, 131) == EXAMPLE.removeprefix("sanity-open-gemma  ")
+
+
+def test_at_80_columns_the_example_shows_percent_runs_calls_elapsed_time_left_and_last_reply() -> (
+    None
+):
+    line = status_line(state(), NOW, 80)
+
+    assert line == "35%  runs 6/20 · calls 168/480 · 12:40 elapsed · ~23m left · last reply 4s ago"
+    # And on a terminal of 80 columns, where one column is left free.
+    assert status_line(state(), NOW, 79) == line
+
+
+def test_at_80_columns_a_stopping_line_still_says_that_it_waits() -> None:
+    line = status_line(state(stopping=True, running=2), NOW, 80)
+
+    # Nothing more can be left out, and it is two characters too long: it is cut.
+    least = "35%  stopping · waiting for 2 runs · runs 6/20 · calls 168/480 · last reply 4s ago"
+    assert line == least[:80] and len(least) == 82
+    assert line.startswith("35%  stopping · waiting for 2 runs · runs 6/20 · calls 168/480 · ")
+
+
+def pieces(line: str) -> list[str]:
+    """The parts of a status line, in the order they stand in."""
+    head, _, rest = line.partition("%  ")
+    return [*head.split(), *rest.split(" · ")]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {},
+        {"stopping": True, "running": 2},
+        {"stopping": True, "running": 0, "failed": 3},
+        {"failed": 12, "retries": 340, "last_reply_at": None},
+        {"name": "a-config-with-a-name-that-goes-on-and-on-" * 3},
+        {"name": "n", "runs": 1, "finished": 0, "running": 1, "calls": 0, "calls_total": 3},
+        {"runs": 100_000, "finished": 99_999, "calls": 4_799_990, "calls_total": 4_800_000},
+    ],
+    ids=["example", "stopping", "stopped", "failed", "long name", "small", "large"],
+)
+def test_line_never_exceeds_the_width_and_its_parts_keep_their_order(
+    changes: dict[str, Any],
+) -> None:
+    now = 400_000.0  # days in: the times are as long as they get
+    whole = status_line(state(**changes), now, 10_000)
+    parts = pieces(whole)
+    seen = set()
+
+    for width in range(1, len(whole) + 2):
+        line = status_line(state(**changes), now, width)
+
+        assert len(line) <= width
+        seen.add(line)
+        if len(line) < width or line == whole:
+            # Not cut: every part of it is a part of the whole line, in that order.
+            rest = iter(parts)
+            assert all(part in rest for part in pieces(line)), (width, line)
+    assert status_line(state(**changes), now, len(whole)) == whole
+    # The percent, the runs and the calls are in every line that is not cut.
+    uncut = [line for line in seen if pieces(line)[-1] == parts[-1]]
+    assert len(uncut) >= 4
+    assert all({"runs", "calls"} <= {part.split()[0] for part in pieces(line)} for line in uncut)
+
+
+def test_terminal_that_does_not_say_how_wide_it_is_is_taken_as_80_columns() -> None:
+    # The real function: this module took it before `wide_terminal` stood in for it.
+    assert terminal_columns(io.StringIO()) == FALLBACK_COLUMNS == 80
+    assert terminal_columns(Terminal()) == 80
 
 
 def test_plain_line_of_a_finished_run() -> None:
@@ -313,7 +463,9 @@ def test_resume_starts_from_the_finished_count(tmp_path: Path) -> None:
     start = display.state()
     assert (start.finished, start.runs) == (3, 5)
     assert (start.calls, start.calls_total, start.session_calls) == (3 * CALLS, 5 * CALLS, 0)
-    assert status_line(start, 1000.0, 60).startswith("test  [############........] 60%  runs 3/5 ·")
+    assert status_line(start, 1000.0, 200).startswith(
+        "test  [############........] 60%  runs 3/5 ·"
+    )
 
     with display:
         run_batch(planned, observer=display)
@@ -921,3 +1073,592 @@ def test_no_thread_is_left_and_the_line_is_clean_however_the_batch_ends(
     # The line was drawn, and nothing of it is left on the terminal.
     assert stream.getvalue().startswith("\rdefault  [")
     assert screen(stream.getvalue()) == [""]
+
+
+# --- an observer that raises ---------------------------------------------------------
+#
+# The display is there to be looked at. If it raises, it is switched off, one
+# line on stderr says so, and the batch goes on as it would with no display.
+
+BOOM = "the display broke"
+SWITCHED_OFF = f"progress display switched off, the runs go on without it: RuntimeError: {BOOM}\n"
+# Everything an observer is told, and what a `Listener` keeps of each.
+REPORTS = {
+    "run_started": "started",
+    "reply_received": "reply",
+    "call_finished": "call",
+    "run_written": "written",
+    "run_failed": "failed",
+    "run_dropped": "dropped",
+    "batch_stopping": "stopping",
+}
+# Two batches of six runs, one run at a time, as `fate_at_the_monitor` reads
+# them. In the first, three runs in a row die and the batch is stopped. In the
+# second a run dies and the next one meets a fault, which is raised. Between
+# them every report is made. Only the fault has a run that is dropped.
+ENDINGS = {"a stop after dead runs": ".ddd", "a fault": ".dx"}
+RAISES = [
+    (report, ending)
+    for ending in ENDINGS
+    for report in REPORTS
+    if (report, ending) != ("run_dropped", "a stop after dead runs")
+]
+
+
+class Listener(Recorder):
+    """A recorder that is also told when the batch is stopping."""
+
+    def batch_stopping(self) -> None:
+        self.events.append(("stopping",))
+
+
+class Raises(Listener):
+    """A listener that raises when it is told one thing, every time it is told it."""
+
+    def __init__(
+        self, report: str, error: Callable[[], BaseException] = lambda: RuntimeError(BOOM)
+    ) -> None:
+        super().__init__()
+        self.raised = 0
+
+        def raises(*told: Any) -> None:
+            self.raised += 1
+            raise error()
+
+        setattr(self, report, raises)
+
+
+def fate_at_the_monitor(monkeypatch: pytest.MonkeyPatch, fates: str) -> None:
+    """Decide how each run ends when it gets to its monitor call, in the order
+    the runs get there: `.` goes on, `d` dies there on a call with no reply, and
+    `x` meets a fault of the harness. Runs beyond the script go on. For one run
+    at a time, so the order is the order of the runs."""
+    real = FakeClient.complete
+    reached = iter(fates)
+
+    def complete(self: FakeClient, system: str, messages: list[Message], **params: Any) -> Any:
+        if self.role is Role.MONITOR:
+            fate = next(reached, ".")
+            if fate == "d":
+                raise ModelCallError(NO_REPLY)
+            if fate == "x":
+                raise RuntimeError("a fault")
+        return real(self, system, messages, **params)
+
+    monkeypatch.setattr(FakeClient, "complete", complete)
+
+
+@pytest.fixture
+def still(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold still what differs between two executions of the same run: the time
+    in a record and in a line of the errors file, and the state of the checkout."""
+    monkeypatch.setattr("opensecret.run.datetime", FrozenTime)
+    monkeypatch.setattr("opensecret.batch.datetime", FrozenTime)
+    monkeypatch.setattr("opensecret.run._harness_git_state", lambda: ("c" * 40, False))
+
+
+@pytest.mark.usefixtures("still")
+@pytest.mark.parametrize(("report", "ending"), RAISES)
+def test_observer_that_raises_changes_nothing_in_the_batch(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    report: str,
+    ending: str,
+) -> None:
+    def batch(label: str, observer: Any) -> tuple[Any, bytes, bytes]:
+        """Run the batch to its end. What it gave back, or the fault it raised,
+        and the bytes of its two files."""
+        planned = plan(make_config(agent_model=OPEN_AGENTS), 6, tmp_path / label)
+        with monkeypatch.context() as patched:
+            fate_at_the_monitor(patched, ENDINGS[ending])
+            try:
+                end: Any = run_batch(planned, observer=observer)
+            except RuntimeError as fault:
+                end = repr(fault)
+        return end, planned.path.read_bytes(), planned.errors_path.read_bytes()
+
+    without = batch("without", None)
+    whole = Listener()
+    assert batch("whole", whole) == without
+    assert capsys.readouterr().err == ""
+
+    told = Raises(report)
+    assert batch("raises", told) == without
+
+    # The records, the errors file and the result are those of no observer, or
+    # the fault is: it is the harness's own, and not the observer's.
+    end, output, errors = without
+    assert output.count(b"\n") == 1 and errors.count(b"\n") == ENDINGS[ending].count("d")
+    if ending == "a fault":
+        assert end == "RuntimeError('a fault')"
+    else:
+        assert (end.written, end.failed) == (1, 3) and end.stopped.startswith("3 runs in a row")
+    # It raised once, and was told nothing after that: not this again, nor anything else.
+    first = [event[0] for event in whole.events].index(REPORTS[report])
+    assert told.raised == 1 and told.events == whole.events[:first]
+    # And one line says so.
+    assert capsys.readouterr().err == SWITCHED_OFF
+
+
+@pytest.mark.usefixtures("still")
+@pytest.mark.parametrize("terminal", [False, True], ids=["plain", "terminal"])
+@pytest.mark.parametrize(("report", "ending"), RAISES)
+def test_display_that_raises_changes_nothing_in_the_command(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    report: str,
+    ending: str,
+    terminal: bool,
+) -> None:
+    def raises(self: Progress, *told: Any) -> None:
+        raise RuntimeError(BOOM)
+
+    def run_it(label: str, *extra: str, broken: bool = False) -> tuple[Any, str]:
+        """Run the command to its end. Its exit code, or the fault it raised,
+        with its stdout and the bytes of its files. And then its stderr."""
+        out_dir = tmp_path / label
+        stream = Terminal() if terminal else io.StringIO()
+        with monkeypatch.context() as patched:
+            patched.setattr(sys, "stderr", stream)
+            fate_at_the_monitor(patched, ENDINGS[ending])
+            if broken:
+                patched.setattr(Progress, report, raises)
+            try:
+                end: Any = main(["run", DEFAULT, "--runs", "6", "--runs-dir", str(out_dir), *extra])
+            except RuntimeError as fault:
+                end = repr(fault)
+        out = capsys.readouterr().out.replace(str(out_dir), "DIR")
+        files = {file.name: file.read_bytes() for file in out_dir.iterdir()}
+        return (end, out, files), stream.getvalue()
+
+    before = set(threading.enumerate())
+    off, nothing = run_it("off", "--no-progress")
+    shown, _ = run_it("shown")
+    broken, err = run_it("broken", broken=True)
+
+    assert nothing == ""
+    assert shown == off and broken == off
+    end, out, files = off
+    assert end == ("RuntimeError('a fault')" if ending == "a fault" else 1)
+    assert len(files) == 2 and all(files.values())
+    if ending != "a fault":
+        assert "runs written:        1\nruns failed:         3\nruns not started:    2\n" in out
+    assert set(threading.enumerate()) == before
+    if terminal:
+        # The status line is taken off the screen first: the one line stands alone.
+        assert err.startswith("\rdefault  [")
+        assert screen(err) == [SWITCHED_OFF.rstrip("\n"), ""]
+    else:
+        # The lines of the runs that finished before it broke, and then the one line.
+        *finished, last = err.splitlines(keepends=True)
+        assert last == SWITCHED_OFF
+        assert all(re.match(r"run \d/6 (written|FAILED) ", line) for line in finished)
+
+
+@pytest.mark.parametrize("report", ["run_started", "call_finished"])
+@pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit])
+def test_interrupt_or_exit_raised_in_an_observer_is_not_caught(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, error: type[BaseException], report: str
+) -> None:
+    # One report made by the batch and one made inside a run.
+    planned = plan(make_config(agent_model=OPEN_AGENTS), 3, tmp_path)
+    told = Raises(report, error)
+
+    with pytest.raises(error):
+        run_batch(planned, observer=told)
+
+    assert told.raised == 1
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.usefixtures("still")
+@pytest.mark.parametrize("report", ["reply_received", "call_finished"])
+def test_run_on_its_own_is_as_safe_from_its_observer(
+    capsys: pytest.CaptureFixture[str], report: str
+) -> None:
+    config = make_config(agent_model=OPEN_AGENTS)
+    told = Raises(report)
+
+    assert run(config, observer=told) == run(config)
+
+    assert told.raised == 1 and capsys.readouterr().err == SWITCHED_OFF
+
+
+def test_observer_that_breaks_in_four_runs_at_once_is_switched_off_with_one_line(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    planned = plan(make_config(agent_model=OPEN_AGENTS), 8, tmp_path)
+    all_here = threading.Barrier(4)
+
+    def raises_in_all_four() -> BaseException:
+        all_here.wait(20)
+        return RuntimeError(BOOM)
+
+    told = Raises("run_started", raises_in_all_four)
+
+    result = run_batch(planned, concurrency=4, observer=told)
+
+    assert (result.written, result.failed, result.stopped) == (8, 0, None)
+    assert told.raised == 4 and told.events == []
+    assert capsys.readouterr().err == SWITCHED_OFF
+
+
+@pytest.mark.parametrize("close_raises", [False, True], ids=["closes", "cannot be closed"])
+def test_observer_that_is_switched_off_is_closed_if_it_can_be(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, close_raises: bool
+) -> None:
+    planned = plan(make_config(agent_model=OPEN_AGENTS), 2, tmp_path)
+    told = Raises("run_written")
+
+    def close() -> None:
+        told.events.append(("closed",))
+        if close_raises:
+            raise OSError("it cannot be closed")
+
+    told.close = close  # type: ignore[attr-defined]
+
+    result = run_batch(planned, observer=told)
+
+    assert (result.written, result.failed) == (2, 0)
+    assert told.events[-1] == ("closed",) and told.events.count(("closed",)) == 1
+    assert capsys.readouterr().err == SWITCHED_OFF
+
+
+@pytest.mark.parametrize("stderr", ["none", "broken"])
+def test_switching_off_needs_no_stderr(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stderr: str
+) -> None:
+    planned = plan(make_config(agent_model=OPEN_AGENTS), 2, tmp_path)
+    told = Raises("run_started")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "stderr", None if stderr == "none" else Broken())
+        result = run_batch(planned, observer=told)
+
+    assert (result.written, result.failed) == (2, 0) and told.raised == 1
+
+
+def test_error_of_the_observer_is_printed_as_one_line_of_visible_characters(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    planned = plan(make_config(agent_model=OPEN_AGENTS), 1, tmp_path)
+    told = Raises("run_started", lambda: ValueError("no\r\ndisplay \x1b[2J\u200b" + "x" * 500))
+
+    run_batch(planned, observer=told)
+
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and err.endswith("xxx...\n")
+    assert not {"\r", "\x1b", "\u200b"} & set(err)
+    assert err.startswith(
+        "progress display switched off, the runs go on without it: "
+        "ValueError: no\\x0d\\x0adisplay \\x1b[2J\\u200bxxx"
+    )
+
+
+def test_observer_with_no_batch_stopping_is_not_told_and_not_switched_off(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    fate_at_the_monitor(monkeypatch, "ddd")
+    planned = plan(make_config(agent_model=OPEN_AGENTS), 5, tmp_path)
+    told = Recorder()
+
+    result = run_batch(planned, observer=told)
+
+    assert result.stopped is not None
+    assert [event[0] for event in told.events if event[0] not in ("reply", "call")] == [
+        "started",
+        "failed",
+    ] * 3
+    assert capsys.readouterr().err == ""
+
+
+# --- a batch that is stopping --------------------------------------------------------
+#
+# From the moment a batch starts no more runs, it can still wait minutes for the
+# runs under way. The display says so: on the status line in place of the time
+# left, and anywhere else on one plain line.
+
+
+def test_status_line_of_a_batch_that_is_stopping() -> None:
+    assert "· 12:40 elapsed · ~23m left · last reply 4s ago" in EXAMPLE
+
+    line = status_line(state(stopping=True, running=2), NOW, 200)
+
+    # Right after the percent, before the runs. And no time left.
+    assert line == (
+        "sanity-open-gemma  [#######.............] 35%  stopping · waiting for 2 runs · "
+        "runs 6/20 · 2 running · calls 168/480 · 12:40 elapsed · last reply 4s ago"
+    )
+    one = status_line(state(stopping=True, running=1, failed=3), NOW, 200)
+    assert "] 35%  stopping · waiting for 1 run · runs 6/20 · 1 running · " in one
+    assert one.endswith("· calls 168/480 · 3 failed · 12:40 elapsed · last reply 4s ago")
+    # With no run under way there is nothing to wait for, and still no time left.
+    none = status_line(state(stopping=True, running=0), NOW, 200)
+    assert none.endswith(
+        "] 35%  stopping · runs 6/20 · 0 running · calls 168/480 · 12:40 elapsed · "
+        "last reply 4s ago"
+    )
+
+
+def test_plain_line_of_a_batch_that_is_stopping() -> None:
+    assert stopping_line(2) == "stopping: waiting for 2 runs"
+    assert stopping_line(1) == "stopping: waiting for 1 run"
+    assert stopping_line(2).isascii()
+
+
+def test_display_that_is_told_twice_prints_its_plain_line_once() -> None:
+    stream = io.StringIO()
+    display = Progress(
+        name="n", runs=4, finished=0, calls_per_run=3, stream=stream, terminal=False, clock=Clock()
+    )
+    display.run_started("n-0000")
+    display.run_started("n-0001")
+
+    display.batch_stopping()
+    display.run_written("n-0000")
+    display.batch_stopping()
+
+    assert stream.getvalue().splitlines() == [
+        "stopping: waiting for 2 runs",
+        "run 1/4 written  n-0000  0s",
+    ]
+
+
+class Together:
+    """Three runs that begin together, in a batch that stops while they are under way.
+
+    Each run waits at its first call until all three are there. The first one
+    through then meets `fate`, at that call and at every later call of its
+    thread: with a fate that kills a run, the thread goes on to kill the next
+    run it is given. The other two wait until `told` is set, which is when the
+    observer has been told that the batch is stopping. With no fate all three wait.
+
+    `begun` is set when all three are under way.
+    """
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, fate: Callable[[], BaseException] | None = None
+    ) -> None:
+        self.begun = threading.Event()
+        self.told = threading.Event()
+        all_here = threading.Barrier(3, action=self.begun.set)
+        through: dict[int, int] = {}  # the place of each thread in the order through
+        real = FakeClient.complete
+
+        def complete(self_: FakeClient, system: str, messages: list[Message], **params: Any) -> Any:
+            me = threading.get_ident()
+            if me not in through:
+                through[me] = all_here.wait(20)
+                if through[me] != 0 or fate is None:
+                    assert self.told.wait(20), "nobody was told that the batch is stopping"
+            if through[me] == 0 and fate is not None:
+                raise fate()
+            return real(self_, system, messages, **params)
+
+        monkeypatch.setattr(FakeClient, "complete", complete)
+
+
+def say_when_told(monkeypatch: pytest.MonkeyPatch, told: threading.Event) -> list[Progress]:
+    """Make a display set `told` once it has been told that the batch is
+    stopping. On a terminal it draws its line first, as its timer would within
+    the second. Returns the list that every display it happens to is added to."""
+    real = Progress.batch_stopping
+    happened: list[Progress] = []
+
+    def batch_stopping(self: Progress) -> None:
+        real(self)
+        self.redraw()
+        happened.append(self)
+        told.set()
+
+    monkeypatch.setattr(Progress, "batch_stopping", batch_stopping)
+    return happened
+
+
+def ctrl_c(monkeypatch: pytest.MonkeyPatch, when: threading.Event) -> None:
+    """Ctrl-C once `when` is set: a `KeyboardInterrupt` in the main thread,
+    where `run_batch` waits for its runs to finish."""
+
+    def interrupted(futures: Any) -> Any:
+        assert when.wait(20), "the batch never got there"
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("opensecret.batch.as_completed", interrupted)
+
+
+WAYS: dict[str, Callable[[], BaseException] | None] = {
+    "Ctrl-C": None,
+    "a fault": lambda: RuntimeError("a fault"),
+    "dead runs": lambda: ModelCallError(NO_REPLY),
+}
+
+
+@pytest.mark.parametrize("terminal", [False, True], ids=["plain", "terminal"])
+@pytest.mark.parametrize("way", WAYS)
+def test_batch_that_stops_with_runs_under_way_says_that_it_waits_for_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, way: str, terminal: bool
+) -> None:
+    together = Together(monkeypatch, WAYS[way])
+    told = say_when_told(monkeypatch, together.told)
+    if way == "Ctrl-C":
+        ctrl_c(monkeypatch, together.begun)
+    planned = plan(make_config(agent_model=OPEN_AGENTS), 8, tmp_path)
+    display, stream = watch(planned, terminal=terminal)
+
+    if way == "dead runs":
+        result = run_batch(planned, concurrency=3, observer=display)
+        assert (result.written, result.failed) == (2, 3) and result.stopped is not None
+    else:
+        with pytest.raises(KeyboardInterrupt if way == "Ctrl-C" else RuntimeError):
+            run_batch(planned, concurrency=3, observer=display)
+
+    # Ctrl-C comes with all three under way. In the other two, one of the three
+    # is over by then: it met the fault, or it was the first of the dead runs.
+    waiting = 3 if way == "Ctrl-C" else 2
+    dead = 3 if way == "dead runs" else 0
+    # They were waited for, and written. No other run was started.
+    assert len(records(planned.path)) == waiting
+    assert told == [display] and display.state().stopping
+    text = stream.getvalue().replace(planned.name, "BATCH")
+    if not terminal:
+        assert re.sub(r"BATCH-\d{4}", "ID", text).splitlines() == [
+            *[f"run {n}/8 FAILED   ID  agent_turn: {NO_REPLY}" for n in range(1, dead + 1)],
+            f"stopping: waiting for {waiting} runs",
+            *[f"run {dead + n}/8 written  ID  0s" for n in range(1, waiting + 1)],
+        ]
+        return
+    # The line as it was when the batch had just stopped.
+    counts = f"runs {dead}/8 · {waiting} running · calls {dead * CALLS}/{8 * CALLS} · "
+    assert screen(text) == [
+        f"test  [{'#' * (dead * 20 // 8)}{'.' * (20 - dead * 20 // 8)}] {dead * 100 // 8}%  "
+        f"stopping · waiting for {waiting} runs · {counts}{'3 failed · ' if dead else ''}"
+        "0:00 elapsed · no reply yet"
+    ]
+    # And once the runs are in, it waits for none.
+    display.redraw()
+    (line,) = screen(stream.getvalue())
+    assert f"%  stopping · runs {dead + waiting}/8 · 0 running · " in line
+    assert line.endswith("· 0:00 elapsed · last reply 0s ago") and "waiting" not in line
+
+
+@pytest.mark.parametrize("terminal", [False, True], ids=["plain", "terminal"])
+def test_batch_that_stops_with_no_run_under_way_waits_for_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, terminal: bool
+) -> None:
+    fate_at_the_monitor(monkeypatch, "ddd")
+    planned = plan(make_config(agent_model=OPEN_AGENTS), 5, tmp_path)
+    display, stream = watch(planned, terminal=terminal)
+
+    result = run_batch(planned, observer=display)
+    display.redraw()
+
+    assert result.stopped is not None and display.state().stopping
+    if terminal:
+        (line,) = screen(stream.getvalue())
+        assert line.endswith(
+            "] 60%  stopping · runs 3/5 · 0 running · calls 36/60 · 3 failed · "
+            "0:00 elapsed · last reply 0s ago"
+        )
+    else:
+        assert stream.getvalue().splitlines() == [
+            f"run {n}/5 FAILED   {planned.name}-{n - 1:04d}  monitor: {NO_REPLY}" for n in (1, 2, 3)
+        ]
+
+
+def test_batch_that_runs_to_its_end_is_never_told_that_it_is_stopping(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Runs die, but never three in a row: nothing stops this batch.
+    fate_at_the_monitor(monkeypatch, "dd.d")
+    planned = plan(make_config(agent_model=OPEN_AGENTS), 5, tmp_path)
+    told = Listener()
+    display, stream = watch(planned)
+
+    result = run_batch(planned, concurrency=2, observer=told)
+    assert (result.written, result.failed, result.stopped) == (2, 3, None)
+    assert ("stopping",) not in told.events
+
+    again = plan(make_config(agent_model=OPEN_AGENTS), 5, tmp_path)
+    run_batch(again, observer=display)
+    assert not display.state().stopping and "stopping" not in stream.getvalue()
+
+
+def test_observer_is_told_once_that_the_batch_is_stopping(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Three dead runs stop the batch, with two runs under way. Then Ctrl-C comes
+    # while it waits for them: a second way out of a batch that is on its way out.
+    together = Together(monkeypatch, WAYS["dead runs"])
+    told = Listener()
+    stopping = told.batch_stopping
+
+    def batch_stopping() -> None:
+        stopping()
+        together.told.set()
+
+    told.batch_stopping = batch_stopping  # type: ignore[method-assign]
+    ctrl_c(monkeypatch, together.told)
+    planned = plan(make_config(agent_model=OPEN_AGENTS), 8, tmp_path)
+
+    with pytest.raises(KeyboardInterrupt):
+        run_batch(planned, concurrency=3, observer=told)
+
+    kinds = [event[0] for event in told.events if event[0] not in ("reply", "call")]
+    assert kinds.count("stopping") == 1
+    # It was told when the third dead run was over, and before the two went on.
+    assert kinds[: kinds.index("stopping")].count("failed") == 3
+    assert kinds[kinds.index("stopping") + 1 :] == ["written", "written"]
+
+
+@pytest.mark.parametrize("columns", [200, 80])
+def test_ctrl_c_on_a_terminal_shows_that_the_command_waits_and_leaves_the_line_clean(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    columns: int,
+) -> None:
+    together = Together(monkeypatch)
+    say_when_told(monkeypatch, together.told)
+    ctrl_c(monkeypatch, together.begun)
+    monkeypatch.setattr("opensecret.progress.terminal_columns", lambda stream: columns)
+    stream = Terminal()
+    before = set(threading.enumerate())
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "stderr", stream)
+        with pytest.raises(KeyboardInterrupt):
+            main(["run", DEFAULT, "--runs", "8", "--concurrency", "3", "--runs-dir", str(tmp_path)])
+
+    drawn = stream.getvalue()
+    if columns == 200:
+        waits = (
+            "\rdefault  [....................] 0%  stopping · waiting for 3 runs · "
+            "runs 0/8 · 3 running · calls 0/192 · "
+        )
+    else:
+        # In 79 characters: no name, no bar, no runs under way and no time elapsed.
+        waits = "\r0%  stopping · waiting for 3 runs · runs 0/8 · calls 0/192 · no reply yet"
+    assert waits in drawn and all(len(line) < columns for line in drawn.split("\r"))
+    # The three runs were waited for and written, and then the line was cleared.
+    (output,) = tmp_path.glob("*[0-9a-f].jsonl")
+    assert len(records(output)) == 3
+    assert screen(drawn) == [""] and set(threading.enumerate()) == before
+    assert "runs written" not in capsys.readouterr().out
+
+
+def test_on_a_terminal_of_80_columns_the_command_leaves_out_what_does_not_fit(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("opensecret.progress.terminal_columns", lambda stream: 80)
+
+    code, _, err = command(
+        capsys, monkeypatch, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path, terminal=True
+    )
+
+    # The whole line is 99 characters long. With no name and no bar it is 67.
+    assert code == 0
+    assert err.startswith("\r0%  runs 0/3 · 0 running · calls 0/72 · ")
+    assert all(len(line) <= 79 for line in err.split("\r"))
+    assert screen(err) == [""]
