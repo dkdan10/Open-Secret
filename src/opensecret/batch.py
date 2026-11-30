@@ -31,6 +31,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
 
@@ -41,6 +42,7 @@ from opensecret.records import append_line, record_line, whole_line
 from opensecret.run import (
     MAX_ATTEMPTS,
     RunFailed,
+    RunObserver,
     Snapshot,
     run_id,
     run_one,
@@ -113,6 +115,35 @@ class BatchResult:
     # Why the batch was stopped before its last run, or None if it was not. A
     # stopped batch has runs that were never started.
     stopped: str | None = None
+
+
+class BatchObserver(RunObserver, Protocol):
+    """Told how a batch is getting on: of its runs, and of the calls inside them.
+
+    It is given run IDs, counts, and the step and error of a run that died, as
+    the errors file has them. It is never given a record. What it does changes
+    nothing in the batch. Runs go on in several threads, so it can be called
+    from several at once.
+
+    Every run that starts ends in exactly one of three ways. A run that never
+    started, because the batch had stopped, is not reported at all.
+    """
+
+    def run_started(self, run: str) -> None:
+        """A run is under way."""
+        ...
+
+    def run_written(self, run: str) -> None:
+        """The run is over and its record is in the output file."""
+        ...
+
+    def run_failed(self, run: str, step: str, error: str) -> None:
+        """The run died on the `step` call and its line is in the errors file."""
+        ...
+
+    def run_dropped(self, run: str) -> None:
+        """The run is over and left nothing: a fault ended it, or a write had failed."""
+        ...
 
 
 def name_of(config: Config, snapshot: Snapshot) -> str:
@@ -277,7 +308,11 @@ class _Writer:
 
 
 def run_batch(
-    plan: BatchPlan, *, concurrency: int = 1, clients: Mapping[Role, ModelClient] | None = None
+    plan: BatchPlan,
+    *,
+    concurrency: int = 1,
+    clients: Mapping[Role, ModelClient] | None = None,
+    observer: BatchObserver | None = None,
 ) -> BatchResult:
     """Execute the runs of `plan` that are not finished, one line per run.
 
@@ -310,6 +345,10 @@ def run_batch(
     failed. It stops the batch and is raised: no run is started after it. A run
     already under way finishes, and its record is written unless the fault was a
     failed write.
+
+    `observer` is told when a run starts, how it ends, and of its calls in
+    between. It is there to show progress: the records and the two files are
+    the same with one and without.
     """
     if concurrency < 1:
         raise ValueError(f"concurrency must be at least 1, not {concurrency}")
@@ -357,7 +396,11 @@ def run_batch(
         """
         if stopped.is_set():
             return None
+        run = run_id(plan.name, run_index)
+        outcome: bool | None = None
         try:
+            if observer is not None:
+                observer.run_started(run)
             try:
                 record = run_one(
                     config,
@@ -366,19 +409,30 @@ def run_batch(
                     root=plan.root,
                     clients=clients,
                     snapshot=plan.snapshot,
+                    observer=observer,
                 )
             except RunFailed as failed:
                 # Counted before the line is written, which takes a while: if the
                 # batch has to stop, no run may start in the meantime.
                 finished(failed)
-                line = _error_line(run_id(plan.name, run_index), failed)
-                return False if writer.append(plan.errors_path, line) else None
+                if writer.append(plan.errors_path, _error_line(run, failed)):
+                    outcome = False
+                    if observer is not None:
+                        observer.run_failed(run, failed.step, failed.error)
+                return outcome
             line = record_line(record)  # checked and serialized outside the lock
             finished(None)
-            return True if writer.append(plan.path, line) else None
+            if writer.append(plan.path, line):
+                outcome = True
+                if observer is not None:
+                    observer.run_written(run)
+            return outcome
         except BaseException:
             stopped.set()
             raise
+        finally:
+            if outcome is None and observer is not None:
+                observer.run_dropped(run)
 
     written = failed = 0
     pool = ThreadPoolExecutor(max_workers=concurrency)

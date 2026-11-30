@@ -1,7 +1,7 @@
 """The command line (SPEC.md section 13).
 
     python -m opensecret.cli run <config> --runs N [--concurrency K] [--dry-run]
-                                 [--allow-paid --max-runs M]
+                                 [--allow-paid --max-runs M] [--no-progress]
     python -m opensecret.cli show <file> <run_id>
     python -m opensecret.cli summarize <file> [--per-run]
 
@@ -14,6 +14,10 @@ run. Such a command is refused unless it is given both `--allow-paid` and
 makes no call, so it needs neither flag and no API key, and it refuses nothing.
 It prints whether the same command without `--dry-run` would be refused.
 
+While a batch runs, `run` shows its progress on stderr: one status line on a
+terminal, one plain line per finished run anywhere else. `--no-progress`
+switches that off. What goes to stdout is the same either way.
+
 `show` and `summarize` read an output file and print. Neither makes a model
 call or builds a client, and neither changes the file.
 """
@@ -21,6 +25,7 @@ call or builds a client, and neither changes the file.
 import argparse
 import sys
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
 
 import yaml
@@ -28,6 +33,7 @@ import yaml
 from opensecret.batch import RUNS_DIR, BatchPlan, open_output, plan_batch, run_batch
 from opensecret.clients import build_clients, paid_providers
 from opensecret.config import load_config
+from opensecret.progress import Progress
 from opensecret.show import find_record, render_run
 from opensecret.summarize import read_records, render_summary
 
@@ -129,6 +135,26 @@ def _refuse(error: Exception) -> int:
     return REFUSED
 
 
+def _progress(plan: BatchPlan) -> Progress | None:
+    """The progress display of a batch, on stderr (section 13). None if the
+    process has no stderr to show it on.
+
+    The runs that are already in the output file count as finished from the
+    start, so the display is of the whole batch and not only of this command.
+    """
+    stream = sys.stderr
+    if stream is None:
+        return None
+    return Progress(
+        name=plan.config.name,
+        runs=plan.runs,
+        finished=plan.finished,
+        calls_per_run=plan.calls_per_run,
+        stream=stream,
+        terminal=stream.isatty(),
+    )
+
+
 def _run(args: argparse.Namespace) -> int:
     # Everything that can be wrong with the command's inputs is found here,
     # before the first run. An exception after this point is a fault in the
@@ -152,7 +178,12 @@ def _run(args: argparse.Namespace) -> int:
             print(would)
         print("dry run: nothing was run and no model call was made")
         return OK
-    result = run_batch(plan, concurrency=args.concurrency, clients=clients)
+    progress = None if args.no_progress else _progress(plan)
+    # The display is closed on every way out of the batch, a fault and Ctrl-C
+    # among them: its timer is stopped and its line is cleared before anything
+    # else is printed.
+    with progress if progress is not None else nullcontext():
+        result = run_batch(plan, concurrency=args.concurrency, clients=clients, observer=progress)
     print(f"runs written:        {result.written}")
     print(f"runs failed:         {result.failed}")
     if result.stopped is not None:
@@ -221,6 +252,11 @@ def _parser() -> argparse.ArgumentParser:
         type=_at_least_one,
         metavar="M",
         help="refuse the command if it would execute more than M runs. Nothing is trimmed",
+    )
+    run.add_argument(
+        "--no-progress",
+        action="store_true",
+        help="show no progress on stderr while the batch runs",
     )
     run.set_defaults(handler=_run)
 

@@ -87,7 +87,9 @@ def output_of(out: str) -> Path:
 
 def run_batch(capsys: pytest.CaptureFixture[str], config: str, runs: int, out: Path) -> Path:
     """Run a batch on the fake model. Returns its output file."""
-    code, printed, err = cli(capsys, "run", config, "--runs", runs, "--runs-dir", out)
+    code, printed, err = cli(
+        capsys, "run", config, "--runs", runs, "--runs-dir", out, "--no-progress"
+    )
     assert (code, err) == (0, "")
     return output_of(printed)
 

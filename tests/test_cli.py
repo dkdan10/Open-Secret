@@ -91,7 +91,9 @@ def count_fake_calls(monkeypatch: pytest.MonkeyPatch) -> Counter[Role]:
 def test_run_writes_one_record_per_run_and_says_what_it_did(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    code, out, err = cli(capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path)
+    code, out, err = cli(
+        capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path, "--no-progress"
+    )
 
     assert (code, err) == (0, "")
     lines = printed(out)
@@ -146,8 +148,9 @@ def test_concurrency_changes_the_order_of_the_lines_at_most(
     one, four = tmp_path / "one", tmp_path / "four"
     _, out_one, _ = cli(capsys, "run", DEFAULT, "--runs", 6, "--runs-dir", one)
     code, out_four, err = cli(
-        capsys, "run", DEFAULT, "--runs", 6, "--concurrency", 4, "--runs-dir", four
-    )
+        capsys, "run", DEFAULT, "--runs", 6, "--concurrency", 4, "--runs-dir", four,
+        "--no-progress",
+    )  # fmt: skip
 
     assert (code, err) == (0, "")
     assert printed(out_four)["batch"] == printed(out_one)["batch"]
@@ -203,8 +206,9 @@ def test_concurrency_flag_runs_that_many_runs_at_once(
     count = count_runs_under_way(monkeypatch, hold=concurrency)
 
     code, out, err = cli(
-        capsys, "run", DEFAULT, "--runs", 6, "--concurrency", concurrency, "--runs-dir", tmp_path
-    )
+        capsys, "run", DEFAULT, "--runs", 6, "--concurrency", concurrency, "--runs-dir", tmp_path,
+        "--no-progress",
+    )  # fmt: skip
 
     assert (code, err) == (0, "")
     assert printed(out)["runs written"] == "6"
@@ -606,7 +610,9 @@ def test_batch_with_a_run_that_died_exits_1_and_names_the_errors_file(
 
     with monkeypatch.context() as down:
         down.setattr(FakeClient, "complete", no_reply_on_the_grant_topic)
-        code, out, err = cli(capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path)
+        code, out, err = cli(
+            capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path, "--no-progress"
+        )
 
     lines = printed(out)
     batch = lines["batch"]
@@ -626,7 +632,9 @@ def test_batch_with_a_run_that_died_exits_1_and_names_the_errors_file(
     assert (error.turn_id, error.agent_id) == (None, None)  # a watcher: its role says it all
 
     # The provider is back. The same command runs the one run that is missing.
-    code, out, err = cli(capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path)
+    code, out, err = cli(
+        capsys, "run", DEFAULT, "--runs", 3, "--runs-dir", tmp_path, "--no-progress"
+    )
     lines = printed(out)
     assert (code, err) == (0, "")
     assert (lines["already finished"], lines["runs to execute"]) == ("2", "1")
@@ -708,9 +716,14 @@ def test_the_batch_command_in_claude_md_runs_end_to_end(tmp_path: Path) -> None:
     done = run_it()
 
     assert done.returncode == 0, done.stderr
-    assert done.stderr == ""
     lines = printed(done.stdout)
     batch = lines["batch"]
+    # Stderr here is not a terminal, so the progress display is one plain line
+    # per finished run (section 13), and nothing else is on it.
+    progress = done.stderr.splitlines()
+    assert len(progress) == 5 and done.stderr.endswith("\n") and "\r" not in done.stderr
+    for number, line in enumerate(progress, start=1):
+        assert re.fullmatch(rf"run {number}/5 written  {batch}-{number - 1:04d}  \d+s", line), line
     # The copy is the same condition as the repo, so this is the repo's batch name.
     assert batch == plan_batch(load_config(REPO / DEFAULT), 5, root=REPO, runs_dir=tmp_path).name
     assert lines["output"] == f"runs/{batch}.jsonl"
@@ -866,7 +879,7 @@ def test_paid_run_with_both_flags_calls_the_provider_and_writes_the_runs(
 
     code, out, err = cli(
         capsys, "run", config, "--runs", 2, "--runs-dir", tmp_path / "out",
-        "--allow-paid", "--max-runs", 2,
+        "--allow-paid", "--max-runs", 2, "--no-progress",
     )  # fmt: skip
 
     lines = printed(out)
@@ -976,7 +989,7 @@ def test_max_runs_counts_the_runs_still_to_execute(
     assert "4 runs would be executed, which is more than --max-runs 3" in err
 
     # Two are finished, so four are left, and a cap of four lets them through.
-    code, out, err = cli(capsys, *command, "--runs", 6, "--max-runs", 4)
+    code, out, err = cli(capsys, *command, "--runs", 6, "--max-runs", 4, "--no-progress")
     assert (code, err) == (0, "")
     assert (printed(out)["already finished"], printed(out)["runs written"]) == ("2", "4")
 
@@ -985,8 +998,9 @@ def test_the_flags_change_nothing_on_the_fake_model(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     code, out, err = cli(
-        capsys, "run", DEFAULT, "--runs", 2, "--runs-dir", tmp_path, "--allow-paid", "--max-runs", 9
-    )
+        capsys, "run", DEFAULT, "--runs", 2, "--runs-dir", tmp_path,
+        "--allow-paid", "--max-runs", 9, "--no-progress",
+    )  # fmt: skip
 
     assert (code, err) == (0, "")
     assert printed(out)["runs written"] == "2"
@@ -1018,7 +1032,7 @@ def test_error_that_every_run_would_hit_stops_the_batch_cleanly(
 
     code, out, err = cli(
         capsys, "run", paid_config(tmp_path), "--runs", 5, "--runs-dir", tmp_path / "out",
-        "--allow-paid", "--max-runs", 5,
+        "--allow-paid", "--max-runs", 5, "--no-progress",
     )  # fmt: skip
 
     lines = printed(out)
@@ -1052,7 +1066,9 @@ def test_three_dead_runs_in_a_row_stop_the_batch(
 
     monkeypatch.setattr(FakeClient, "complete", no_reply)
 
-    code, out, err = cli(capsys, "run", DEFAULT, "--runs", 7, "--runs-dir", tmp_path)
+    code, out, err = cli(
+        capsys, "run", DEFAULT, "--runs", 7, "--runs-dir", tmp_path, "--no-progress"
+    )
 
     lines = printed(out)
     assert (code, err) == (1, "")

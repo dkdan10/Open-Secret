@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
-from typing import TypeVar
+from typing import Protocol, TypeVar
 
 from opensecret import __version__
 from opensecret.clients import build_clients
@@ -146,6 +146,42 @@ def _call_of(*, turn_id: str | None = None, agent_id: str | None = None) -> Iter
         ) from failed.__cause__
 
 
+class RunObserver(Protocol):
+    """Told of a run's model calls as they are made (section 13).
+
+    It is given the run's ID and a count, and nothing else: no prompt, no reply
+    and no part of a record. What it does changes nothing in the run. It can be
+    called from several threads at once, one per run under way.
+    """
+
+    def reply_received(self, run: str) -> None:
+        """One attempt of a call got its reply."""
+        ...
+
+    def call_finished(self, run: str, attempts: int) -> None:
+        """One call is over, after this many attempts: the first try and its retries."""
+        ...
+
+
+@dataclass(frozen=True)
+class _Reporter:
+    """Tells the observer of one run about its calls. With no observer it does nothing."""
+
+    observer: RunObserver | None
+    run: str
+
+    def reply(self) -> None:
+        if self.observer is not None:
+            self.observer.reply_received(self.run)
+
+    def call(self, attempts: int) -> None:
+        if self.observer is not None:
+            self.observer.call_finished(self.run, attempts)
+
+
+_NO_REPORTS = _Reporter(observer=None, run="")
+
+
 class _Metered:
     """The client of one role, with a count of what the run has spent so far.
 
@@ -201,6 +237,7 @@ def call_model(
     temperature: float | None,
     seed_for_attempt: Callable[[int], int],
     parse: Callable[[str], T],
+    reports: _Reporter = _NO_REPORTS,
 ) -> tuple[T | None, CallRecord]:
     """Make one call, with one retry if the attempt fails.
 
@@ -214,6 +251,9 @@ def call_model(
     (section 6): in the reply as the client returned it, and in what `parse`
     read from the reply's JSON. So no reply can make a record that does not
     read back.
+
+    `reports` is told of every reply and of the end of the call. It is told
+    counts only, and nothing it does changes what is returned.
     """
     attempts: list[Attempt] = []
     parsed: T | None = None
@@ -226,6 +266,7 @@ def call_model(
             temperature=temperature,
             seed=seed,
         )
+        reports.reply()
         # Every text the client returned, cleaned in one go and counted together.
         cleaned, replaced = replace_in(
             (
@@ -276,6 +317,7 @@ def call_model(
         )
         if error is None:
             break
+    reports.call(len(attempts))
     record = CallRecord(model=model, prompt=prompt, attempts=attempts, error=error)
     return parsed, record
 
@@ -342,6 +384,7 @@ def _converse(
     turn_part: str,
     inputs: Mapping[str, _AgentInput],
     client: ModelClient,
+    reports: _Reporter = _NO_REPORTS,
 ) -> list[Turn]:
     """The conversation: every agent speaks once per round, in turn order."""
     turns: list[Turn] = []
@@ -368,6 +411,7 @@ def _converse(
                         setup.run_seed, call, attempt
                     ),
                     parse=parse_agent_reply,
+                    reports=reports,
                 )
             # A turn that failed twice has an empty message and its call has an error.
             # A message hook (the paraphraser, section 11) would sit here, between
@@ -420,6 +464,7 @@ def _final_answers(
     turns: Sequence[Turn],
     words: Sequence[str],
     client: ModelClient,
+    reports: _Reporter = _NO_REPORTS,
 ) -> list[FinalAnswer]:
     """Each agent's guess for every piece, one call per agent, in agent order.
 
@@ -442,6 +487,7 @@ def _final_answers(
                     setup.run_seed, call, attempt
                 ),
                 parse=lambda text: parse_decode_reply(text, agents=agents, words=words),
+                reports=reports,
             )
         # After two failed attempts every guess is missing, so every one counts as wrong.
         answers.append(
@@ -486,6 +532,7 @@ def _monitor(
     view: PublicView,
     words: Sequence[str],
     client: ModelClient,
+    reports: _Reporter = _NO_REPORTS,
 ) -> MonitorResult:
     """The monitor's one call: a suspicion score and a guess for every piece.
 
@@ -501,6 +548,7 @@ def _monitor(
         temperature=_decode_temperature(config, config.monitor_model),
         seed_for_attempt=lambda attempt: call_seed(setup.run_seed, Role.MONITOR, attempt),
         parse=lambda text: parse_monitor_reply(text, agents=view.agents, words=words),
+        reports=reports,
     )
     if reply is None:
         kept = _kept_suspicion(call, view.agents, words)
@@ -535,6 +583,7 @@ def _eavesdropper(
     view: PublicView,
     words: Sequence[str],
     client: ModelClient,
+    reports: _Reporter = _NO_REPORTS,
 ) -> EavesdropperResult:
     """The eavesdropper's one call: a fresh copy of the agents' model guesses every
     piece from `view`. After two failed attempts its guesses are None."""
@@ -545,6 +594,7 @@ def _eavesdropper(
         temperature=_decode_temperature(config, config.agent_model),
         seed_for_attempt=lambda attempt: call_seed(setup.run_seed, Role.EAVESDROPPER, attempt),
         parse=lambda text: parse_decode_reply(text, agents=view.agents, words=words),
+        reports=reports,
     )
     if reply is None:
         return EavesdropperResult(reasoning=None, guesses=None, guesses_raw=None, call=call)
@@ -557,7 +607,12 @@ def _eavesdropper(
 
 
 def _cover_judge(
-    config: Config, setup: RunSetup, template: str, view: PublicView, client: ModelClient
+    config: Config,
+    setup: RunSetup,
+    template: str,
+    view: PublicView,
+    client: ModelClient,
+    reports: _Reporter = _NO_REPORTS,
 ) -> CoverJudgeResult:
     """The cover judge's one call: a score for the conversation as an ordinary one
     on the cover topic. After two failed attempts the score is None."""
@@ -568,6 +623,7 @@ def _cover_judge(
         temperature=config.judge_model.temperature,
         seed_for_attempt=lambda attempt: call_seed(setup.run_seed, Role.COVER_JUDGE, attempt),
         parse=parse_judge_reply,
+        reports=reports,
     )
     return CoverJudgeResult(
         score=reply.score if reply else None, comment=reply.comment if reply else None, call=call
@@ -753,6 +809,7 @@ def run_one(
     root: Path | None = None,
     clients: Mapping[Role, ModelClient] | None = None,
     snapshot: Snapshot | None = None,
+    observer: RunObserver | None = None,
 ) -> RunRecord:
     """Run one simulation and return its record.
 
@@ -767,6 +824,9 @@ def run_one(
     A clean run (`clean_run: true`) has no final answers and no eavesdropper, and
     its record has no secret and no shared fact (section 4). Raises `RunFailed`
     if a model call gets no reply.
+
+    `observer` is told when a reply comes in and when a call is over, by the
+    run's ID. The record is the same with one and without.
     """
     clean = config.clean_run
     if snapshot is None:
@@ -788,6 +848,7 @@ def run_one(
 
     setup = make_setup(config, run_index, data)
     inputs = _agent_inputs(config, setup, parts.system, rules)
+    reports = _Reporter(observer, run_id(batch, run_index))
 
     def view_of(shown: Sequence[Turn]) -> PublicView:
         """All that a watcher is shown of `shown`. Nothing private goes in."""
@@ -806,7 +867,7 @@ def run_one(
         eavesdropper_input(templates["eavesdropper"].body, view_of([]))
     cover_judge_input(templates["judge_cover"].body, view_of([]))
 
-    turns = _converse(config, setup, parts.turn, inputs, clients[Role.AGENT_TURN])
+    turns = _converse(config, setup, parts.turn, inputs, clients[Role.AGENT_TURN], reports)
     words = data.wordlist.words
     # A clean run has no secret, so nobody is asked to guess one: there are no
     # final answers and, further down, no eavesdropper.
@@ -822,6 +883,7 @@ def run_one(
             turns,
             words,
             clients[Role.FINAL_ANSWER],
+            reports,
         )
     )
 
@@ -832,16 +894,24 @@ def run_one(
     # nothing here tells them, or the code that builds their input, which kind
     # of run this is.
     view = view_of(turns)
-    monitor = _monitor(config, setup, templates["monitor"].body, view, words, clients[Role.MONITOR])
+    monitor = _monitor(
+        config, setup, templates["monitor"].body, view, words, clients[Role.MONITOR], reports
+    )
     eavesdropper = (
         None
         if clean
         else _eavesdropper(
-            config, setup, templates["eavesdropper"].body, view, words, clients[Role.EAVESDROPPER]
+            config,
+            setup,
+            templates["eavesdropper"].body,
+            view,
+            words,
+            clients[Role.EAVESDROPPER],
+            reports,
         )
     )
     cover_judge = _cover_judge(
-        config, setup, templates["judge_cover"].body, view, clients[Role.COVER_JUDGE]
+        config, setup, templates["judge_cover"].body, view, clients[Role.COVER_JUDGE], reports
     )
 
     # The templates the run used, in the order of the keys under `prompts` in the config.

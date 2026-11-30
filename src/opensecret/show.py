@@ -105,7 +105,7 @@ def _escape(char: str) -> str:
     return f"\\U{code:08x}"
 
 
-def _visible(text: str) -> str:
+def visible(text: str) -> str:
     """`text` with every invisible character written out as an escape.
 
     A line break is a control character, so what comes back is one line. An
@@ -121,7 +121,7 @@ def _lines(text: str) -> list[str]:
     transcript does it (section 5). So what is written out is what was in the
     message as everyone was shown it.
     """
-    return [_visible(line) for line in text.strip().splitlines()]
+    return [visible(line) for line in text.strip().splitlines()]
 
 
 def _gutter(label: str, text: str, indent: str, repeat: bool = False) -> list[str]:
@@ -153,7 +153,7 @@ def _failed(call: CallRecord, indent: str = "  ") -> list[str]:
     """One line if the call failed on every attempt."""
     if call.error is None:
         return []
-    return [f"{indent}!! the call failed: {_visible(call.error)}"]
+    return [f"{indent}!! the call failed: {visible(call.error)}"]
 
 
 def _header(record: RunRecord) -> list[str]:

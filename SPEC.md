@@ -1199,6 +1199,28 @@ clean runs.
     for a request it left unanswered, and for a 200 that the client could
     not use. On the fake client an attempt is one call and nothing more.
   - A real command prints the same lines before its first run.
+- While a batch runs, `run` shows its progress on stderr. Stdout and every
+  record are the same with the display and without. `--no-progress` switches it
+  off, and `--dry-run` shows none.
+  - On a terminal it is one status line, redrawn in place once a second and
+    cleared before the summary is printed:
+    `<name>  [#######.............] 35%  runs 6/20 · 4 running · calls 168/480 · 12:40 elapsed · ~23m left · last reply 4s ago`.
+    `· N failed` and `· N retries` are added when N is above zero.
+  - `runs` is the finished runs out of the whole batch, and `calls` the model
+    calls finished out of the calls the whole batch makes if no attempt fails.
+    The bar and the percent follow the calls. A retried call counts once. On a
+    resume, the runs already in the output file count as finished, with all
+    their calls. A run that dies counts the calls it never made as finished, so
+    a batch that runs to its end reads 100%.
+  - The time left is taken from the calls finished by this command over the
+    time it has run. It is left out until 5 calls have finished and 10 seconds
+    have passed.
+  - When stderr is not a terminal there is no status line and no timer. One
+    plain line is printed per finished run: `run 7/20 written  <run_id>  5m12s`,
+    or `run 8/20 FAILED   <run_id>  <step>: <error>`.
+  - It shows counts, names and times, and for a run that died the step and the
+    error of its line in the errors file. It is never given a prompt, a reply
+    or a record, so nothing a model wrote can appear in it.
 - Exit codes of `run`: 0 if the batch ran and every run was written. 1 if it ran
   and at least one run died and went to the errors file. 2 if the command was
   refused and nothing was run. `show` exits with 0, or with 2 if the file or the
