@@ -32,9 +32,8 @@ judge_model:   {provider: openai, model: gpt-6-luna, api_key_env: OPENAI_API_KEY
 # exported under the name in api_key_env.
 # `store: false` is there on purpose: without it OpenAI keeps every response for
 # at least 30 days, and the prompts of a run hold the secret.
-# `effort: "none"` turns reasoning off. OpenAI's docs do not say whether this
-# model takes a temperature (SPEC.md section 8.2). If it is rejected, run
-# sanity_hint4_luna_notemp.yaml, which sends none.
+# `effort: "none"` turns reasoning off. GPT-6 Luna takes a temperature: 1.0 and
+# 0.0 were both accepted on the first real calls (SPEC.md section 8.2).
 wordlist: data/wordlist_16.txt
 cover_topics: data/cover_topics.yaml
 prompts:

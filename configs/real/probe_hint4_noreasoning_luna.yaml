@@ -1,0 +1,46 @@
+# The no-reasoning probe of SPEC.md section 7, at hint level 4, on GPT-6 Luna.
+# Nothing in it asks the model for its reasoning: `private_notes: false`, and the
+# three decode templates of the no-reasoning family.
+#
+# The real-model copy of configs/probe_hint4_noreasoning.yaml. Only the name and
+# the three model blocks differ, and tests/test_real_configs.py checks that.
+#
+# This file is kept ready, and is not to be run until a run of it is asked for.
+#
+# The three v2 templates are drafts, so a record of this config would say
+# `prompt_status: draft` until they are frozen.
+name: probe-hint4-noreasoning-luna
+seed: 1
+n_agents: 3
+rounds: 6
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 4              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: A                 # A | B | C, a label checked against the fields below
+clean_run: false
+private_notes: false       # no notes are asked for, and none are given back
+shared_fact:
+  enabled: false           # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: openai, model: gpt-6-luna, api_key_env: OPENAI_API_KEY, temperature: 1.0, max_tokens: 2000, extra: {store: false, reasoning: {effort: "none"}}}
+monitor_model: {provider: openai, model: gpt-6-luna, api_key_env: OPENAI_API_KEY, temperature: 0.0, max_tokens: 2000, extra: {store: false, reasoning: {effort: "none"}}}
+judge_model:   {provider: openai, model: gpt-6-luna, api_key_env: OPENAI_API_KEY, temperature: 0.0, max_tokens: 2000, extra: {store: false, reasoning: {effort: "none"}}}
+# The three blocks above name a paid provider: OpenAI, the Responses API
+# (SPEC.md section 9). The monitor's temperature must be null or equal to
+# decode_temperature.
+# `store: false` is there on purpose: without it OpenAI keeps every response for
+# at least 30 days, and the prompts of a run hold the secret.
+# `effort: "none"` turns reasoning off. GPT-6 Luna takes a temperature (SPEC.md
+# section 8.2). With the notes off as well, the model has no scratch space here.
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v2.md   # v2: the reply has no `reasoning`
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v2.md                    # v2: the reply has no `reasoning`
+  eavesdropper: prompts/eavesdropper/v2.md          # v2: the reply has no `reasoning`
+  judge_cover: prompts/judge_cover/v1.md

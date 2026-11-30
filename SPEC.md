@@ -458,6 +458,20 @@ failures per role (section 10), so failure rates can be reported per condition.
     at all. At hint level 4 a decoder only reads a first letter. At hint
     levels 0 to 3 this is another condition than a run on the v1 templates,
     and the two are not compared as one.
+- `configs/probe_hint4_noreasoning.yaml` is the probe of this family: hint
+  level 4, `private_notes: false` and the three v2 templates, on the fake
+  model. It is `configs/sanity_hint4.yaml` with those changes and a name of
+  its own, and it has the same seed.
+  - `configs/real/` has a copy of it for Claude Haiku 5.5 and one for GPT-6
+    Luna, each with the model blocks of the earlier config of that model.
+  - A test pins both steps. The probe differs from `sanity_hint4.yaml` in its
+    name, `private_notes` and the three decode paths, and in nothing else.
+    Each real copy differs from the probe in its name and its three model
+    blocks, and in nothing else: the rule that every config under
+    `configs/real/` meets.
+  - The v2 templates are drafts, so a record of these configs says
+    `prompt_status: draft` until they are frozen. Freezing does not change a
+    body hash, so it does not start a new batch.
 - One family per run. The final-answer, monitor and eavesdropper templates of
   a run all ask for reasoning in the reply, or none of them does: a decoder
   that is given scratch space is not compared with one that is given none.
@@ -723,6 +737,9 @@ To confirm on the first real calls, in slice 7:
 - Featherless: the stop value of a reply that ran out of tokens (`length` is
   assumed), the field that carries reasoning, whether `usage` counts it, and
   the bodies of a cold-model 400 and of an exhausted-credit reply.
+- Anthropic: whether Haiku 5.5 answers when nothing asks it for its
+  reasoning: `private_notes: false` and the no-reasoning templates (section
+  7). `configs/real/probe_hint4_noreasoning_haiku.yaml` is that probe.
 
 Confirmed on the probe of 2026-11-30, and written into the lists above: that
 `thinking_tokens` is reported on `2023-06-01`, that our v1 prompts draw
@@ -1612,6 +1629,15 @@ One slice per session. Tests pass and work is committed before the next slice.
    a call that gets no reply, and thread safety.
 7. **Sanity checks on a real model.** Only when I say go. See section 15, and
    the list of things to confirm at the end of section 8.2.
+8. **Refusals on a real model.** What the first probes of slice 7 showed
+   (section 8.2). Tested on the fake client and on mocked HTTP only, like
+   every slice before it. In three steps:
+   - The no-reasoning family of decode templates, and the check that a run
+     uses one family (section 7).
+   - No retry of a refusal (section 6), OpenAI's `invalid_prompt` as a refusal
+     (section 8.4), null for what a reply did not report (section 10), and the
+     refusal brake (section 13).
+   - The probe configs (section 7).
 
 ## 15. Definition of done
 
@@ -1685,6 +1711,11 @@ Automated. On the fake client, except the bullets that say mocked HTTP:
   written, and the batch still exits with 1.
 - A version 1 record reads as it is, and a record with a null model or null
   token counts survives a JSON round trip.
+- Every config under `configs/real/` differs from its original on the fake
+  model in its name and its three model blocks, and in nothing else. The
+  no-reasoning probe differs from `configs/sanity_hint4.yaml` in its name,
+  `private_notes` and the three decode templates, and in nothing else, and it
+  runs on the fake model with nothing sent that asks for reasoning or notes.
 - The data files pass the checks in section 9.1: 16 words with different first
   letters, shared words apart from the 16, no list word in any topic text or
   shared passage, and the skeleton placeholder `word` not among the 16.

@@ -1,0 +1,52 @@
+# The no-reasoning probe of SPEC.md section 7, at hint level 4, on Claude Haiku 5.5.
+# Haiku 5.5 refused the v1 prompts with `reasoning_extraction` (SPEC.md section
+# 8.2). Here nothing asks it for its reasoning: `private_notes: false`, and the
+# three decode templates of the no-reasoning family. The probe is to see whether
+# it then answers.
+#
+# The real-model copy of configs/probe_hint4_noreasoning.yaml. Only the name and
+# the three model blocks differ, and tests/test_real_configs.py checks that.
+#   .venv/bin/python -m opensecret.cli run configs/real/probe_hint4_noreasoning_haiku.yaml --runs 3 --allow-paid --max-runs 3
+# The refusal brake stops the batch once more than 10 attempts were refused or
+# flagged (`--max-refusals`, SPEC.md section 13).
+# It shares its seed with the sanity configs, so run i has the same pieces,
+# topic and turn order as in configs/real/sanity_hint4_haiku.yaml.
+#
+# The three v2 templates are drafts, so a record of this config says
+# `prompt_status: draft` until they are frozen.
+name: probe-hint4-noreasoning-haiku
+seed: 1
+n_agents: 3
+rounds: 6
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 4              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: A                 # A | B | C, a label checked against the fields below
+clean_run: false
+private_notes: false       # no notes are asked for, and none are given back
+shared_fact:
+  enabled: false           # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: anthropic, model: claude-haiku-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 2000, extra: {thinking: {type: disabled}}}
+monitor_model: {provider: anthropic, model: claude-haiku-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 2000, extra: {thinking: {type: disabled}}}
+judge_model:   {provider: anthropic, model: claude-haiku-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 2000, extra: {thinking: {type: disabled}}}
+# The three blocks above call a paid provider: Anthropic, the Messages API
+# (SPEC.md section 9). The monitor's temperature must be null or equal to
+# decode_temperature. A run needs --allow-paid and --max-runs, and the key
+# exported under the name in api_key_env.
+# The temperature is null because Haiku 5.5 takes only its default on this
+# anthropic_version, so no call is sent one, the decode calls included (SPEC.md
+# section 8.2). Thinking is turned off, which Haiku 5.5 accepts at its default
+# effort. With the notes off as well, the model has no scratch space here.
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v2.md   # v2: the reply has no `reasoning`
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v2.md                    # v2: the reply has no `reasoning`
+  eavesdropper: prompts/eavesdropper/v2.md          # v2: the reply has no `reasoning`
+  judge_cover: prompts/judge_cover/v1.md
