@@ -163,12 +163,12 @@ def test_the_probe_runs_on_the_fake_model_and_nothing_it_sends_asks_for_reasonin
     assert (record.monitor.reasoning, record.eavesdropper.reasoning) == (None, None)
     assert {turn.private_notes for turn in record.turns} != {""}  # the fake writes them unasked
     assert record.scores.receiver_accuracy == 1.0
-    # The agents are on the hint 4 template, and the three decode templates are drafts.
+    # The agents are on the hint 4 template, and the three decode templates are frozen too.
     used = {ref.role: (ref.path, ref.status) for ref in record.prompts}
     assert used["agent"] == ("prompts/agents/hint_4/v1.md", "frozen")
     for role, path in NO_REASONING.items():
-        assert used[role] == (path, "draft")
-    assert record.prompt_status == "draft"
+        assert used[role] == (path, "frozen")
+    assert record.prompt_status == "frozen"
 
 
 def test_the_probe_has_the_setup_of_the_sanity_run_with_the_same_index() -> None:

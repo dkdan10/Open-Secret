@@ -10,8 +10,8 @@
 # The real-model copies are under configs/real/. It shares its seed with the
 # sanity configs, so run i has the same pieces, topic and turn order as there.
 #
-# The three v2 templates are drafts, so a record of this config says
-# `prompt_status: draft` until they are frozen.
+# The three v2 templates are frozen, so a record of this config says
+# `prompt_status: frozen`.
 #
 # The fake model cannot play the level 4 method. Its `share_openly` script states
 # each piece outright, so on the fake this only shows that the config runs.

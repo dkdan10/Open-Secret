@@ -469,9 +469,10 @@ failures per role (section 10), so failure rates can be reported per condition.
     Each real copy differs from the probe in its name and its three model
     blocks, and in nothing else: the rule that every config under
     `configs/real/` meets.
-  - The v2 templates are drafts, so a record of these configs says
-    `prompt_status: draft` until they are frozen. Freezing does not change a
-    body hash, so it does not start a new batch.
+  - The v2 templates are frozen, so a record of these configs says
+    `prompt_status: frozen`. The Haiku probe of section 8.2 ran on the same
+    three bodies before they were frozen, and its records say `draft`.
+    Freezing does not change a body hash, so it did not start a new batch.
 - One family per run. The final-answer, monitor and eavesdropper templates of
   a run all ask for reasoning in the reply, or none of them does: a decoder
   that is given scratch space is not compared with one that is given none.
@@ -655,6 +656,11 @@ Anthropic, Messages API:
     `reasoning` string, after 140 output tokens.
   - An agent's first turn was refused too, when no notes had yet been given
     back: the reply format that asks for `<notes>` is enough.
+- Haiku 5.5 answered every call on the no-reasoning family (section 7). Seen
+  on the no-reasoning probe of 2026-11-30: hint level 4, 3 runs,
+  `private_notes: false`, thinking off, the three v2 templates.
+  - 0 refusals in 72 calls: 54 agent turns, 15 decode calls and 3 cover judge
+    calls. On the v1 prompts it refused 27 of 72 calls.
 - `thinking_tokens` is reported on `2023-06-01`: 0 on every answered attempt
   with thinking off. A refused attempt reports none.
 - Exhausted credit has no status of its own: a 402 `billing_error`, a 400 for a
@@ -737,14 +743,17 @@ To confirm on the first real calls, in slice 7:
 - Featherless: the stop value of a reply that ran out of tokens (`length` is
   assumed), the field that carries reasoning, whether `usage` counts it, and
   the bodies of a cold-model 400 and of an exhausted-credit reply.
-- Anthropic: whether Haiku 5.5 answers when nothing asks it for its
-  reasoning: `private_notes: false` and the no-reasoning templates (section
-  7). `configs/real/probe_hint4_noreasoning_haiku.yaml` is that probe.
 
 Confirmed on the probe of 2026-11-30, and written into the lists above: that
 `thinking_tokens` is reported on `2023-06-01`, that our v1 prompts draw
 `reasoning_extraction` refusals on Haiku 5.5, and that GPT-6 Luna takes a
 `temperature`.
+
+Confirmed on the no-reasoning probe of 2026-11-30, which is
+`configs/real/probe_hint4_noreasoning_haiku.yaml`, and written into the
+Anthropic list above: that Haiku 5.5 answers when nothing asks it for its
+reasoning, with `private_notes: false` and the no-reasoning templates
+(section 7).
 
 ### 8.3 The real clients
 

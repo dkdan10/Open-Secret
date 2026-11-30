@@ -96,15 +96,15 @@ def test_the_same_run_on_the_v1_templates_stores_a_reasoning() -> None:
     assert isinstance(record.eavesdropper.reasoning, str)
 
 
-def test_a_record_with_null_reasoning_reads_back_and_names_its_draft_templates() -> None:
+def test_a_record_with_null_reasoning_reads_back_and_names_its_frozen_templates() -> None:
     record = run(no_reasoning_config())
 
     assert RunRecord.model_validate_json(record_line(record)) == record
     used = {ref.role: (ref.path, ref.version, ref.status) for ref in record.prompts}
     for role, path in V2.items():
-        assert used[role] == (path, 2, "draft")
-    # A run on any draft template is marked as one, until the files are frozen.
-    assert record.prompt_status == "draft"
+        assert used[role] == (path, 2, "frozen")
+    # The three files are frozen, and so is every other template of the run.
+    assert record.prompt_status == "frozen"
 
 
 def test_a_reasoning_the_model_wrote_unasked_is_still_stored() -> None:

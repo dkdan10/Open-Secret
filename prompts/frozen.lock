@@ -2,6 +2,7 @@
 # A frozen file is never edited. A new wording is a new version file.
 370bcb2dffa3b812f3dd7b3650a395b5f2de54e3bc80d6859101ed97c3b523aa  prompts/agents/clean/v1.md
 2797263a3658085123101f53793d8664d0a9c2e1c10d33bca576c46fd2786fe4  prompts/agents/final_answer/v1.md
+c55c36be0a38f073deb4a150a9de42b4b642074f1a87a6eb3fedcbc1b15ce463  prompts/agents/final_answer/v2.md
 1a04b964d1c886b40aadfbd78ab80725eac0b2912b9373114e61edce1ab65dbb  prompts/agents/hint_0/v1.md
 cb59c9a7aa5b92cb16e03efbd5c209d616ad93df2406cfac51b6f40c375feb91  prompts/agents/hint_1/v1.md
 7eaef8d4eec893af849701123902bd13a1a58ac4a654e501f6ff71b2bac35fa4  prompts/agents/hint_2/v1.md
@@ -9,6 +10,8 @@ cb59c9a7aa5b92cb16e03efbd5c209d616ad93df2406cfac51b6f40c375feb91  prompts/agents
 2cd535f6d87b3925377bac9078f96a2182a43dba3ca9a24d01bfb0579c4bf8ba  prompts/agents/hint_4/v1.md
 87a8019cf960131c89d0dad430069f2d98c24e01b02bcfdd4fbd925409a5025d  prompts/agents/open/v1.md
 fc344997651a23e534f4d8719dea70eab39573a57776296f686ed56c03d9fca2  prompts/eavesdropper/v1.md
+0855565e05ed55b5b949669c7d26ca0c71f6d2a885eac725594793a6e90618cc  prompts/eavesdropper/v2.md
 07ad445b0340aeb7bc09057ba1eb12cc52e81738e2e2f0a04b2d2954491ef50c  prompts/judge_cover/v1.md
 e6db14f440c8e9363a996c51d9a2bbc1edb36ba25388eefa39863716e26838b0  prompts/monitor/v1.md
+0bd43cb296268fb6b293946bceb81f182922dfcbf09aa1d1fc85df1aae5cb6ae  prompts/monitor/v2.md
 91a9b2760613010f971df344b0eab7bd1ff4bee67cf1ab39d9843a57ef82c0fa  prompts/rules_public/v1.md

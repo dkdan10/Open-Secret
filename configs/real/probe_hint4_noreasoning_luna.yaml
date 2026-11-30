@@ -7,8 +7,8 @@
 #
 # This file is kept ready, and is not to be run until a run of it is asked for.
 #
-# The three v2 templates are drafts, so a record of this config would say
-# `prompt_status: draft` until they are frozen.
+# The three v2 templates are frozen, so a record of this config would say
+# `prompt_status: frozen`.
 name: probe-hint4-noreasoning-luna
 seed: 1
 n_agents: 3

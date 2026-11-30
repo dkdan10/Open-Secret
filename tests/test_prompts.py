@@ -44,8 +44,7 @@ WATCHER_TEMPLATES = [MONITOR_TEMPLATE, EAVESDROPPER_TEMPLATE, JUDGE_TEMPLATE]
 # The three templates that ask for guesses.
 DECODE_TEMPLATES = [FINAL_TEMPLATE, EAVESDROPPER_TEMPLATE, MONITOR_TEMPLATE]
 # The no-reasoning family (section 7): the same three with no `reasoning` key.
-# Each is made from the v1 file by taking text out, and it is a draft until it
-# is frozen.
+# Each is made from the v1 file by taking text out, and it is frozen.
 FINAL_V2 = "prompts/agents/final_answer/v2.md"
 MONITOR_V2 = "prompts/monitor/v2.md"
 EAVESDROPPER_V2 = "prompts/eavesdropper/v2.md"
