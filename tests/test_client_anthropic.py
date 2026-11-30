@@ -439,3 +439,12 @@ def test_an_error_names_the_provider_the_error_and_the_request() -> None:
         "anthropic: HTTP 529 overloaded_error: Overloaded "
         "(request req_011CSHoEeqs5C35K2UUqR7Fy), after 4 requests"
     )
+
+
+def test_a_400_invalid_prompt_is_not_a_refusal_on_this_client() -> None:
+    # The code is OpenAI's own (section 8.4). Anthropic refuses with a 200 and
+    # a stop reason, and every 400 of its API stops the batch.
+    body = problem("invalid_request_error", "Invalid prompt", error_code="invalid_prompt")
+    body["error"]["code"] = "invalid_prompt"
+
+    assert outcome(client_of, Reply(400, body)) == STOP

@@ -30,7 +30,7 @@ from pathlib import Path
 from pydantic import JsonValue
 
 from opensecret.parsing import agent_id_of
-from opensecret.records import CallRecord, RunRecord
+from opensecret.records import CallRecord, RunRecord, unreported_usage
 from opensecret.transcript import NO_MESSAGE, agent_id, agent_name
 
 PUBLIC = "public  | "
@@ -374,8 +374,16 @@ def _calls(record: RunRecord) -> list[str]:
         "CALLS",
         f"  totals: {totals.calls} calls, {totals.input_tokens} input tokens, "
         f"{totals.output_tokens} output tokens, {reasoning}",
-        "  failures, as failed attempts / failed calls:",
     ]
+    # A provider that flags a prompt reports no usage for it (section 8.3). The
+    # totals are sums of what is known, so the line says what they leave out.
+    unreported = unreported_usage(record)
+    if unreported:
+        out.append(
+            f"  no token counts for {unreported} of the {totals.calls} calls: the provider "
+            f"reported none, and the totals leave {'it' if unreported == 1 else 'them'} out"
+        )
+    out.append("  failures, as failed attempts / failed calls:")
     for role, failures in record.failures:
         out.append(f"      {role + ':':<14}{failures.failed_attempts} / {failures.failed_calls}")
     # A refusal is a failed attempt, so it is in the counts above. This says how

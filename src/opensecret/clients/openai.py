@@ -12,6 +12,9 @@ sends `store: false`, which is the config's to say, in `extra`.
 A reply has no single stop value. It has a `status`, and a reason if the status
 is `incomplete`. The `stop_reason` here is the status when the reply is
 complete, and the reason when it is not.
+
+A prompt that OpenAI flags gets no response object at all: an HTTP 400 with the
+code `invalid_prompt`. That is a refusal too, and `classify` says so.
 """
 
 import time
@@ -43,6 +46,12 @@ BASE_URL = "https://api.openai.com/v1"
 # refusal, or the provider's filter stopped the reply.
 MODEL_REFUSAL = "model_refusal"
 CONTENT_FILTER = "content_filter"
+# A third kind, on this client only: OpenAI flagged the prompt before any reply.
+# It comes as an HTTP 400 with this error code, and the message "your prompt was
+# flagged as potentially violating our usage policy". OpenAI's docs list no such
+# code (section 8.2). It is a flag on one prompt: the same request with another
+# prompt passes. So it is a refusal of the attempt, with the code as its category.
+INVALID_PROMPT = "invalid_prompt"
 
 # A 429 with one of these is not a rate limit: the credit is used up, or a spend
 # or usage limit was reached. No retry gets past it.
@@ -54,8 +63,11 @@ def classify(status: int, error: ErrorInfo) -> Kind:
     """What kind of failure an error reply of the OpenAI API is (section 8.4).
 
     Exhausted credit, a spend limit and a rate limit are all a 429. The error
-    code tells them apart. Every 400 would come back on the next run.
+    code tells them apart. A 400 with the code `invalid_prompt` is a refusal of
+    this one prompt. Every other 400 would come back on the next run.
     """
+    if status == 400 and error.code == INVALID_PROMPT:
+        return Kind.REFUSED
     code = error.code or ""
     out_of_credit = (
         code in _CREDIT_CODES or code.endswith(_LIMIT_ENDINGS) or error.type in _CREDIT_CODES

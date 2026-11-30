@@ -794,6 +794,52 @@ def test_calls_show_the_totals_and_the_failures() -> None:
     ]
 
 
+def with_unreported_tokens(calls: set[int]) -> RunRecord:
+    """A run in which the agent calls numbered in `calls` are refusals that
+    report no usage and name no model: a prompt that the provider flagged."""
+    flagged = {
+        "refusal": "invalid_prompt",
+        "stop_reason": "invalid_prompt",
+        "model": None,
+        "input_tokens": None,
+        "output_tokens": None,
+    }
+    agents = StubClient(
+        lambda n: f"<message>message-{n}</message>", fields=lambda n: flagged if n in calls else {}
+    )
+    return run(make_config(), clients={**build_clients(make_config()), Role.AGENT_TURN: agents})
+
+
+def test_tokens_that_a_provider_did_not_report_are_said_to_be_left_out_of_the_totals() -> None:
+    record = with_unreported_tokens({0, 4})
+    calls = [line for line in section(render_run(record), "CALLS") if line]
+
+    # The totals are sums of what is known, and the next line says what is missing.
+    assert calls[:3] == [
+        f"  totals: {record.totals.calls} calls, {record.totals.input_tokens} input tokens, "
+        f"{record.totals.output_tokens} output tokens, reasoning tokens not reported",
+        f"  no token counts for 2 of the {record.totals.calls} calls: the provider "
+        "reported none, and the totals leave them out",
+        "  failures, as failed attempts / failed calls:",
+    ]
+    one = [line for line in section(render_run(with_unreported_tokens({3})), "CALLS") if line]
+    assert one[1].startswith("  no token counts for 1 of the ")
+    assert one[1].endswith("calls: the provider reported none, and the totals leave it out")
+
+
+def test_a_run_whose_every_reply_reported_its_tokens_has_no_such_line() -> None:
+    assert "no token counts" not in render_run(run())
+    assert "no token counts" not in render_run(with_unreported_tokens(set()))
+
+
+def test_a_call_that_named_no_model_is_shown_like_any_other_failed_call() -> None:
+    shown = render_run(with_unreported_tokens({0}))
+
+    # `show` prints the models of the config, and never the name a reply gave.
+    assert "None" not in shown
+    assert "refusal: invalid_prompt" in shown
+
+
 # --- a clean run ---------------------------------------------------------------------------
 
 
@@ -899,7 +945,7 @@ def test_find_record_passes_over_an_unfinished_last_line(tmp_path: Path) -> None
 
 
 def test_refusals_are_shown_per_role_when_a_run_has_any() -> None:
-    # The first agent turn is refused once and then answered.
+    # The first agent turn is refused. A refusal is not retried, so its call fails.
     refused = lambda n: {"refusal": "reasoning_extraction"} if n == 0 else {}  # noqa: E731
     agents = StubClient(lambda n: f"<message>message-{n}</message>", fields=refused)
     record = run(make_config(), clients={**build_clients(make_config()), Role.AGENT_TURN: agents})
@@ -909,7 +955,7 @@ def test_refusals_are_shown_per_role_when_a_run_has_any() -> None:
 
     assert calls[1:10] == [
         "  failures, as failed attempts / failed calls:",
-        "      agent_turn:   1 / 0",
+        "      agent_turn:   1 / 1",
         "      final_answer: 6 / 3",
         "      monitor:      0 / 0",
         "      eavesdropper: 2 / 1",

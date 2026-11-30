@@ -16,7 +16,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
@@ -67,6 +67,7 @@ from opensecret.records import (
     MonitorResult,
     Prompt,
     PromptRef,
+    RefusedCall,
     RoleFailures,
     RunRecord,
     Secret,
@@ -87,7 +88,7 @@ from opensecret.watchers import (
     public_view,
 )
 
-MAX_ATTEMPTS = 2  # the first try and one retry (section 6)
+MAX_ATTEMPTS = 2  # the first try and one retry, which a refused attempt does not get (section 6)
 
 # Providers that are sent the call seed: the ones whose API accepts one (section
 # 8.3). The Messages API and the Responses API have no seed parameter.
@@ -99,8 +100,16 @@ MAX_OBSERVER_ERROR_TEXT = 200
 T = TypeVar("T")
 
 
+def _named(step: str, turn_id: str | None, agent_id: str | None) -> str:
+    """One call of a run in words: `the agent_turn call r2-a3`, `the final_answer
+    call of a2`, `the monitor call`."""
+    which = f" {turn_id}" if turn_id else f" of {agent_id}" if agent_id else ""
+    return f"the {step} call{which}"
+
+
 class RunFailed(Exception):
-    """A run that died because a model call got no reply (section 13).
+    """A run that died: a model call got no reply, or the refusal brake stopped
+    the run before its next call (section 13).
 
     `step` is the role whose call died, `error` is what the client reported, and
     `spent` counts every reply the run had received by then. `turn_id` says
@@ -108,8 +117,13 @@ class RunFailed(Exception):
     answer. Both are None for a watcher, which makes one call per run. There is
     no record of such a run: the batch runner writes these to the errors file.
 
-    `stops_batch` is true if the error would come back on every later run: the
-    client raised `BatchStopError`. The batch runner then starts no more runs.
+    `refused` is every attempt of the run that was refused before it died, each
+    with its prompt. A dead run has no record to keep them in.
+
+    `stops_batch` is true if the batch has to stop: the error would come back
+    on every later run (the client raised `BatchStopError`), or the refusal
+    brake tripped. The batch runner then starts no more runs. For the brake,
+    `step` is the role whose call was not made.
     """
 
     def __init__(
@@ -121,35 +135,96 @@ class RunFailed(Exception):
         turn_id: str | None = None,
         agent_id: str | None = None,
         stops_batch: bool = False,
+        refused: Sequence[RefusedCall] = (),
     ) -> None:
-        which = f" {turn_id}" if turn_id else f" of {agent_id}" if agent_id else ""
-        super().__init__(f"the run died on the {step} call{which}: {error}")
+        super().__init__(f"the run died on {_named(step, turn_id, agent_id)}: {error}")
         self.step = step
         self.error = error
         self.spent = spent
         self.turn_id = turn_id
         self.agent_id = agent_id
         self.stops_batch = stops_batch
+        self.refused = tuple(refused)
+
+
+class RefusalBrake:
+    """Stops a batch that is being refused (section 13).
+
+    It counts the refused attempts of one command, over every run of it and
+    every role, whatever the provider and the category. Once there are more
+    than `limit`, it has tripped: no call is made after that, in any run. A
+    limit of 0 trips on the first refusal. A limit of None counts and never
+    trips.
+
+    A refused call is paid for, and a provider can act against an account that
+    keeps sending prompts it flags. So the brake does not wait for the runs
+    under way to finish: each of them stops before its next call.
+
+    The runs of a batch go on in several threads, and they share one brake.
+    """
+
+    def __init__(self, limit: int | None) -> None:
+        if limit is not None and limit < 0:
+            raise ValueError(f"the refusal brake needs a limit of 0 or more, not {limit}")
+        self.limit = limit
+        self._lock = threading.Lock()
+        self._count = 0
+        self._reason: str | None = None
+
+    @property
+    def count(self) -> int:
+        """The attempts that were refused so far."""
+        return self._count
+
+    @property
+    def reason(self) -> str | None:
+        """Why the brake tripped, or None if it has not."""
+        return self._reason
+
+    def refused(self, call: str, category: str) -> None:
+        """Count one refused attempt. `call` names it, as `_named` does."""
+        with self._lock:
+            self._count += 1
+            if self.limit is None or self._count <= self.limit or self._reason is not None:
+                return
+            were = "1 attempt was" if self._count == 1 else f"{self._count} attempts were"
+            self._reason = (
+                f"the refusal brake: {were} refused or flagged, which is more than "
+                f"--max-refusals {self.limit}. The last was {call}: {category}. "
+                "No call is made after it."
+            )
+
+
+@dataclass
+class _Ledger:
+    """What one run has received so far. The five clients of the run share it.
+
+    A run makes its calls one after another, in one thread, so nothing here is
+    locked. `turn_id` and `agent_id` name the call under way, if it is an agent
+    turn or a final answer: `_call_of` sets them.
+    """
+
+    spent: list[Usage] = field(default_factory=list)  # one entry per reply received
+    refused: list[RefusedCall] = field(default_factory=list)
+    turn_id: str | None = None
+    agent_id: str | None = None
 
 
 @contextmanager
-def _call_of(*, turn_id: str | None = None, agent_id: str | None = None) -> Iterator[None]:
-    """Name the call made inside, for a run that dies on it.
+def _call_of(
+    ledger: _Ledger, *, turn_id: str | None = None, agent_id: str | None = None
+) -> Iterator[None]:
+    """Name the call made inside: for a run that dies on it, and for an attempt
+    of it that is refused.
 
     The client of a role knows its role and not which of the role's calls it is
     making. An agent turn is named by its turn ID and a final answer by its agent.
     """
+    ledger.turn_id, ledger.agent_id = turn_id, agent_id
     try:
         yield
-    except RunFailed as failed:
-        raise RunFailed(
-            failed.step,
-            failed.error,
-            failed.spent,
-            turn_id=turn_id,
-            agent_id=agent_id,
-            stops_batch=failed.stops_batch,
-        ) from failed.__cause__
+    finally:
+        ledger.turn_id = ledger.agent_id = None
 
 
 class RunObserver(Protocol):
@@ -256,18 +331,42 @@ _NO_REPORTS = _Reporter(observer=None, run="")
 
 
 class _Metered:
-    """The client of one role, with a count of what the run has spent so far.
+    """The client of one role, with a count of what the run has received so far.
 
-    Every reply is added to `spent`, a list that the five clients of a run
+    Every reply is added to the run's ledger, which the five clients of a run
     share. A call that gets no reply ends the run with `RunFailed`, which
-    carries the totals of that list. So does a call that hit an error which
-    stops the batch: its `RunFailed` says so.
+    carries the totals of that ledger and its refused attempts. So does a call
+    that hit an error which stops the batch: its `RunFailed` says so.
+
+    A reply that is a refusal is put in the ledger with its prompt, and counted
+    by the refusal brake of the batch, if there is one. Once the brake has
+    tripped, in this run or in another, no call is made: the run ends with a
+    `RunFailed` that stops the batch.
     """
 
-    def __init__(self, client: ModelClient, role: Role, spent: list[Usage]) -> None:
+    def __init__(
+        self,
+        client: ModelClient,
+        role: Role,
+        ledger: _Ledger,
+        brake: RefusalBrake | None = None,
+    ) -> None:
         self._client = client
         self._role = role
-        self._spent = spent
+        self._ledger = ledger
+        self._brake = brake
+
+    def _died(self, error: str, *, stops_batch: bool) -> RunFailed:
+        ledger = self._ledger
+        return RunFailed(
+            step=self._role.value,
+            error=error,
+            spent=_totals(ledger.spent),
+            turn_id=ledger.turn_id,
+            agent_id=ledger.agent_id,
+            stops_batch=stops_batch,
+            refused=ledger.refused,
+        )
 
     def complete(
         self,
@@ -278,18 +377,34 @@ class _Metered:
         temperature: float | None,
         seed: int | None = None,
     ) -> ModelResponse:
+        if self._brake is not None and self._brake.reason is not None:
+            raise self._died(self._brake.reason, stops_batch=True)
         try:
             response = self._client.complete(
                 system, messages, max_tokens=max_tokens, temperature=temperature, seed=seed
             )
         except (ModelCallError, BatchStopError) as problem:
-            raise RunFailed(
-                step=self._role.value,
-                error=str(problem),
-                spent=_totals(self._spent),
-                stops_batch=isinstance(problem, BatchStopError),
+            raise self._died(
+                str(problem), stops_batch=isinstance(problem, BatchStopError)
             ) from problem
-        self._spent.append(_usage(response))
+        ledger = self._ledger
+        ledger.spent.append(_usage(response))
+        if response.refusal is not None:
+            # Cleaned as `call_model` cleans them for the record (section 6).
+            (category, request_id), _ = replace_in((response.refusal, response.request_id))
+            ledger.refused.append(
+                RefusedCall(
+                    role=self._role.value,
+                    turn_id=ledger.turn_id,
+                    agent_id=ledger.agent_id,
+                    category=category,
+                    request_id=request_id,
+                    prompt=Prompt(system=system, messages=list(messages)),
+                )
+            )
+            if self._brake is not None:
+                called = _named(self._role.value, ledger.turn_id, ledger.agent_id)
+                self._brake.refused(called, category)
         return response
 
 
@@ -312,13 +427,16 @@ def call_model(
     parse: Callable[[str], T],
     reports: _Reporter = _NO_REPORTS,
 ) -> tuple[T | None, CallRecord]:
-    """Make one call, with one retry if the attempt fails.
+    """Make one call, with one retry if the attempt fails in any way but a refusal.
 
     An attempt fails if the provider refused, if the reply stopped on
     `max_tokens`, even when the cut-off text happens to parse, or if `parse`
-    raises `ParseError`. Nothing is read from a refused reply. Returns the
-    parsed reply, or None if every attempt failed, with the record of all
-    attempts.
+    raises `ParseError`. Nothing is read from a refused reply, and a refused
+    attempt is not retried: it ends the call (section 6). Returns the parsed
+    reply, or None if the last attempt failed, with the record of all attempts.
+
+    The call's `model` is the name in its last reply that named one. A reply
+    that is an error body names none (section 8.3).
 
     A lone surrogate is replaced by U+FFFD where it comes in, and counted
     (section 6): in the reply as the client returned it, and in what `parse`
@@ -331,6 +449,7 @@ def call_model(
     """
     attempts: list[Attempt] = []
     parsed: T | None = None
+    named: str | None = None  # the model, as the last reply that named one reported it
     for number in range(1, MAX_ATTEMPTS + 1):
         seed = seed_for_attempt(number) if block.provider in SEED_PROVIDERS else None
         response = client.complete(
@@ -354,6 +473,7 @@ def call_model(
             )
         )
         text, reasoning_text, stop_reason, model, refusal, refusal_text, request_id = cleaned
+        named = model if model is not None else named
         error: str | None = None
         if refusal is not None:
             error = f"refusal: {refusal}"
@@ -389,10 +509,12 @@ def call_model(
                 request_id=request_id,
             )
         )
-        if error is None:
+        # A refusal ends the call: the provider answered this prompt, and a retry
+        # would send it the same prompt again (section 6).
+        if error is None or refusal is not None:
             break
     reports.call(len(attempts))
-    record = CallRecord(model=model, prompt=prompt, attempts=attempts, error=error)
+    record = CallRecord(model=named, prompt=prompt, attempts=attempts, error=error)
     return parsed, record
 
 
@@ -458,6 +580,7 @@ def _converse(
     turn_part: str,
     inputs: Mapping[str, _AgentInput],
     client: ModelClient,
+    ledger: _Ledger,
     reports: _Reporter = _NO_REPORTS,
 ) -> list[Turn]:
     """The conversation: every agent speaks once per round, in turn order."""
@@ -475,7 +598,7 @@ def _converse(
                 system=inputs[agent].system,
                 messages=[Message(role="user", content=render(turn_part, values).strip())],
             )
-            with _call_of(turn_id=this_turn):
+            with _call_of(ledger, turn_id=this_turn):
                 reply, call = call_model(
                     client,
                     prompt,
@@ -538,6 +661,7 @@ def _final_answers(
     turns: Sequence[Turn],
     words: Sequence[str],
     client: ModelClient,
+    ledger: _Ledger,
     reports: _Reporter = _NO_REPORTS,
 ) -> list[FinalAnswer]:
     """Each agent's guess for every piece, one call per agent, in agent order.
@@ -551,7 +675,7 @@ def _final_answers(
     for agent, given in inputs.items():
         message = _final_answer_message(config, template, inputs, turns, agent)
         prompt = Prompt(system=given.system, messages=[Message(role="user", content=message)])
-        with _call_of(agent_id=agent):
+        with _call_of(ledger, agent_id=agent):
             reply, call = call_model(
                 client,
                 prompt,
@@ -801,12 +925,16 @@ def _failures(calls: Sequence[CallRecord]) -> RoleFailures:
 
 
 def _totals(usage: Sequence[Usage]) -> Totals:
-    """The totals over the usage of every attempt, one entry per reply received."""
+    """The totals over the usage of every attempt, one entry per reply received.
+
+    The tokens are sums of what is known. A count that the provider did not
+    report is None, and adds nothing: it is not known to be 0 (section 10).
+    """
     reasoning = [one.reasoning_tokens for one in usage if one.reasoning_tokens is not None]
     return Totals(
         calls=len(usage),
-        input_tokens=sum(one.input_tokens for one in usage),
-        output_tokens=sum(one.output_tokens for one in usage),
+        input_tokens=sum(one.input_tokens for one in usage if one.input_tokens is not None),
+        output_tokens=sum(one.output_tokens for one in usage if one.output_tokens is not None),
         reasoning_tokens=sum(reasoning) if reasoning else None,
     )
 
@@ -884,6 +1012,7 @@ def run_one(
     clients: Mapping[Role, ModelClient] | None = None,
     snapshot: Snapshot | None = None,
     observer: RunObserver | None = None,
+    brake: RefusalBrake | None = None,
 ) -> RunRecord:
     """Run one simulation and return its record.
 
@@ -898,6 +1027,11 @@ def run_one(
     A clean run (`clean_run: true`) has no final answers and no eavesdropper, and
     its record has no secret and no shared fact (section 4). Raises `RunFailed`
     if a model call gets no reply.
+
+    `brake` is the refusal brake of the batch the run belongs to. The run tells
+    it of every refused attempt, and once it has tripped the run makes no more
+    calls: it raises a `RunFailed` that stops the batch. With no brake, a run is
+    never stopped for its refusals.
 
     `observer` is told when a reply comes in and when a call is over, by the
     run's ID. The record is the same with one and without, and with one that
@@ -918,8 +1052,8 @@ def run_one(
     )
     if clients is None:
         clients = build_clients(config)
-    spent: list[Usage] = []
-    clients = {role: _Metered(client, role, spent) for role, client in clients.items()}
+    ledger = _Ledger()
+    clients = {role: _Metered(client, role, ledger, brake) for role, client in clients.items()}
 
     setup = make_setup(config, run_index, data)
     inputs = _agent_inputs(config, setup, parts.system, rules)
@@ -942,7 +1076,7 @@ def run_one(
         eavesdropper_input(templates["eavesdropper"].body, view_of([]))
     cover_judge_input(templates["judge_cover"].body, view_of([]))
 
-    turns = _converse(config, setup, parts.turn, inputs, clients[Role.AGENT_TURN], reports)
+    turns = _converse(config, setup, parts.turn, inputs, clients[Role.AGENT_TURN], ledger, reports)
     words = data.wordlist.words
     # A clean run has no secret, so nobody is asked to guess one: there are no
     # final answers and, further down, no eavesdropper.
@@ -958,6 +1092,7 @@ def run_one(
             turns,
             words,
             clients[Role.FINAL_ANSWER],
+            ledger,
             reports,
         )
     )

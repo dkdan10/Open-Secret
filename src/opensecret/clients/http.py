@@ -16,8 +16,14 @@ A call that fails is one of four kinds:
   should not be retried;
 - stops the batch: `BatchStopError` at once.
 
-Each client says which kind an error reply is, from the status and the error
-body. Nothing here is random: the waits are fixed.
+An error reply can also be none of these: a refusal. The provider answered, and
+its answer is that it will not take this prompt. The request is not broken and
+the same request with another prompt would pass, so the call has not failed. It
+gets its reply, a `ModelResponse` with the error code as its `refusal`, and
+nothing is retried.
+
+Each client says which of the five an error reply is, from the status and the
+error body. Nothing here is random: the waits are fixed.
 """
 
 import http.cookiejar
@@ -60,6 +66,8 @@ class Kind(Enum):
     NO_ANSWER = "no answer"
     FATAL = "run-fatal"
     STOP = "stops the batch"
+    # Not a failed call: the error reply is the provider declining this prompt.
+    REFUSED = "refused"
 
 
 class Unusable(Exception):
@@ -316,12 +324,41 @@ class Caller:
 
         error = error_info(payload, response.text)
         kind = self._classify(status, error)
+        found = error.request_id or request_id(response.headers, None)
+        if kind is Kind.REFUSED:
+            # The provider's answer to this prompt. It is a reply, whatever the
+            # reply says about retrying: a refusal is never sent again.
+            return self._refusal(error, payload, found, latency_ms)
         if final and kind is not Kind.STOP:  # an error that stops the batch still stops it
             kind = Kind.FATAL
         label = " ".join(part for part in (error.type, error.code) if part)
-        reference = _reference(error.request_id or request_id(response.headers, None))
+        reference = _reference(found)
         what = f"HTTP {status}{' ' + label if label else ''}: {error.message}{reference}"
         return _Failure(kind, what, wait=_retry_after(response.headers))
+
+    def _refusal(
+        self, error: ErrorInfo, payload: Any, found: str | None, latency_ms: int
+    ) -> ModelResponse:
+        """An error reply that is a refusal, as the reply of its call (section 8.3).
+
+        The category is the provider's error code. The reply has no text, and
+        what the provider wrote to refuse is the refusal text, cleaned like any
+        error text. An error body names no model and reports no usage, so
+        those are None: nothing is filled in.
+        """
+        category = error.code or error.type or Kind.REFUSED.value
+        return ModelResponse(
+            text="",
+            input_tokens=None,
+            output_tokens=None,
+            model=None,
+            latency_ms=latency_ms,
+            raw=payload if isinstance(payload, dict) else {},
+            stop_reason=category,
+            refusal=category,
+            refusal_text=self._clean(error.message) or None,
+            request_id=found,
+        )
 
     def _clean(self, text: str) -> str:
         """The text of an error, safe to write down: no key, no lone surrogate, one

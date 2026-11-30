@@ -408,3 +408,16 @@ def test_an_error_about_credit_is_not_taken_for_a_cold_model() -> None:
     reply = error(400, None, "Loading failed: no credit left on this account")
 
     assert outcome(client_of, reply) == STOP
+
+
+def test_a_400_invalid_prompt_is_not_a_refusal_on_this_client() -> None:
+    # The code is OpenAI's own (section 8.4). On a server this client knows
+    # nothing about, a 400 stays what it was: it stops the batch.
+    flagged = error(
+        400,
+        "invalid_request_error",
+        "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+        code="invalid_prompt",
+    )
+
+    assert outcome(client_of, flagged) == STOP

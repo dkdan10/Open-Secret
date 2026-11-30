@@ -410,10 +410,11 @@ def test_the_values_of_a_disagreement_are_listed_in_the_order_the_file_has_them(
 # answers and 3 watchers, so 12 calls, each attempt 10 tokens in and 5 out.
 #
 # run 0: nothing fails. 12 attempts, and no reasoning tokens reported.
-# run 1: the first turn is refused once and then answered. Agent 1's final answer
-#        is refused twice, so its call fails. The monitor's first reply cannot be
-#        read and its second can. 12 + 1 + 1 + 1 = 15 attempts. Each of the 7
-#        attempts at a turn reports 3 reasoning tokens: 21.
+# run 1: the first turn is refused, and a refusal is not retried, so its call
+#        fails. The final answers of Agent 1 and Agent 2 are refused as well. The
+#        monitor's first reply cannot be read and its second can, so it alone is
+#        retried: 12 + 1 = 13 attempts. Each of the 6 attempts at a turn reports
+#        3 reasoning tokens: 18.
 # run 2: the cover judge cannot be read, twice. 13 attempts. The monitor reports
 #        5 reasoning tokens.
 
@@ -450,8 +451,8 @@ def test_failed_attempts_failed_calls_and_refusals_are_totalled_per_role(tmp_pat
     assert failures["failed attempts"] == ["failed calls", "refusals"]  # the heading
     # role: failed attempts, failed calls, refusals.
     assert {role: failures[role] for role in ROLES} == {
-        "agent_turn": ["1", "0", "1"],
-        "final_answer": ["2", "1", "2"],
+        "agent_turn": ["1", "1", "1"],
+        "final_answer": ["2", "2", "2"],
         "monitor": ["1", "0", "0"],
         "eavesdropper": ["0", "0", "0"],
         "cover_judge": ["2", "1", "0"],
@@ -465,9 +466,9 @@ def test_tokens_are_totalled_and_reasoning_tokens_only_over_the_runs_that_report
     tokens = values(summary(write(tmp_path, failing_runs())), "TOKENS")
 
     assert tokens == {
-        "input": "400",  # (12 + 15 + 13) attempts of 10
-        "output": "200",  # (12 + 15 + 13) attempts of 5
-        "reasoning": "26 (reported in 2 of 3 runs)",  # 21 + 5
+        "input": "380",  # (12 + 13 + 13) attempts of 10
+        "output": "190",  # (12 + 13 + 13) attempts of 5
+        "reasoning": "23 (reported in 2 of 3 runs)",  # 18 + 5
     }
 
 
@@ -479,6 +480,59 @@ def test_reasoning_tokens_that_no_run_reports_are_not_reported_and_not_zero(
     tokens = values(summary(write(tmp_path, quiet)), "TOKENS")
 
     assert tokens == {"input": "240", "output": "120", "reasoning": "not reported"}
+
+
+def flagged(calls: set[int]) -> Any:
+    """The `fields` of a stub whose calls numbered in `calls` are refusals that
+    report no usage and name no model: a prompt that the provider flagged."""
+    unreported = {
+        "refusal": "invalid_prompt",
+        "stop_reason": "invalid_prompt",
+        "model": None,
+        "input_tokens": None,
+        "output_tokens": None,
+    }
+    return lambda n: unreported if n in calls else {}
+
+
+def test_tokens_that_were_not_reported_are_in_no_total_and_the_summary_says_how_many(
+    tmp_path: Path,
+) -> None:
+    config = make_config()
+    runs = [
+        all_stubs(config, 0),
+        all_stubs(config, 1, agent_turn=StubClient(numbered, fields=flagged({0, 3}))),
+        all_stubs(config, 2, agent_turn=StubClient(numbered, fields=flagged({5}))),
+    ]
+
+    tokens = values(summary(write(tmp_path, runs)), "TOKENS")
+
+    # 36 attempts of 10 tokens in and 5 out, and three of them reported none.
+    assert tokens == {
+        "input": "330",
+        "output": "165",
+        "reasoning": "not reported",
+        "not reported": "3 attempts, in 2 of 3 runs: in no total above",
+    }
+
+
+def test_one_attempt_that_was_not_reported_is_written_in_the_singular(tmp_path: Path) -> None:
+    config = make_config()
+    runs = [all_stubs(config, 0, agent_turn=StubClient(numbered, fields=flagged({2})))]
+
+    tokens = values(summary(write(tmp_path, runs)), "TOKENS")
+
+    assert tokens["not reported"] == "1 attempt, in 1 of 1 run: in no total above"
+
+
+def test_a_file_in_which_every_token_was_reported_has_no_such_line(tmp_path: Path) -> None:
+    quiet = [all_stubs(make_config(), index) for index in range(2)]
+
+    assert list(values(summary(write(tmp_path, quiet)), "TOKENS")) == [
+        "input",
+        "output",
+        "reasoning",
+    ]
 
 
 # --- draft prompts and uncommitted changes ---------------------------------------------

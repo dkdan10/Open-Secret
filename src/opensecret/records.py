@@ -19,7 +19,11 @@ from opensecret.clients.base import Message
 from opensecret.config import Config
 from opensecret.data import CoverTopic, WordList
 
-SCHEMA_VERSION = 1
+# Version 2: `call.model`, `usage.input_tokens` and `usage.output_tokens` can be
+# null, for a reply that named no model and reported no usage (section 10).
+# Nothing was removed or renamed, so a version 1 record reads as a version 2
+# record that has no null in those three places.
+SCHEMA_VERSION = 2
 
 
 class _Record(BaseModel):
@@ -71,8 +75,10 @@ class AttemptParams(_Record):
 
 
 class Usage(_Record):
-    input_tokens: int
-    output_tokens: int
+    """What one attempt used. None is "the provider did not report it", never 0."""
+
+    input_tokens: int | None
+    output_tokens: int | None
     reasoning_tokens: int | None
     latency_ms: int
 
@@ -97,8 +103,24 @@ class Attempt(_Record):
     request_id: str | None = None  # the provider's ID for the request, or None
 
 
+class RefusedCall(_Record):
+    """One refused attempt, as the errors file keeps it for a run that died
+    (section 13). A run that is written has it in its record, as an attempt of
+    its call. A run that dies leaves no record, so this is where its refused
+    attempts go, each with the whole prompt that was refused."""
+
+    role: str  # the role whose call it was, named as in the record's `failures`
+    turn_id: str | None  # which turn, if the call was an agent turn
+    agent_id: str | None  # which agent's, if it was a final answer
+    category: str  # as in an attempt's `refusal`
+    request_id: str | None  # the provider's ID for the request, or None
+    prompt: Prompt  # exactly what was sent
+
+
 class CallRecord(_Record):
-    model: str  # as reported by the provider
+    # As reported by the provider, in the last reply of the call that named a
+    # model. None if no reply of the call named one.
+    model: str | None
     prompt: Prompt
     attempts: list[Attempt]  # one per reply received, in order
     error: str | None  # the error left after the last attempt, or None
@@ -202,7 +224,9 @@ class Failures(_Record):
 
 
 class Totals(_Record):
-    """Counted over every attempt."""
+    """Counted over every attempt. The tokens are sums of what is known: an
+    attempt whose count the provider did not report adds nothing to them, and
+    is still one of `calls`. `unreported_usage()` counts those attempts."""
 
     calls: int
     input_tokens: int
@@ -237,6 +261,28 @@ class RunRecord(_Record):
     scores: Scores
     failures: Failures
     totals: Totals
+
+
+def calls_of(record: RunRecord) -> list[CallRecord]:
+    """Every call of a run, in the order the calls are made. A clean run has no
+    final answers and no eavesdropper."""
+    return [
+        *(turn.call for turn in record.turns),
+        *(answer.call for answer in record.final_answers),
+        record.monitor.call,
+        *([record.eavesdropper.call] if record.eavesdropper is not None else []),
+        record.cover_judge.call,
+    ]
+
+
+def unreported_usage(record: RunRecord) -> int:
+    """How many attempts of a run have a token count that the provider did not
+    report. The run's `totals` leave their tokens out (section 10)."""
+    return sum(
+        attempt.usage.input_tokens is None or attempt.usage.output_tokens is None
+        for call in calls_of(record)
+        for attempt in call.attempts
+    )
 
 
 def record_line(record: RunRecord) -> str:

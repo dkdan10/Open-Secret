@@ -430,6 +430,100 @@ def test_the_client_says_what_kind_an_error_is() -> None:
     assert text.startswith("testprovider: HTTP 429 t c: m (request r1).")
 
 
+# --- an error reply that is a refusal ---------------------------------------------
+
+
+def refusing(status: int, error: ErrorInfo) -> Kind:
+    """A client's rule that names one error code a refusal."""
+    return Kind.REFUSED if error.code == "flagged_prompt" else by_status(status)
+
+
+FLAGGED = Reply(
+    400,
+    {"error": {"type": "invalid_request_error", "code": "flagged_prompt", "message": "Not this."}},
+    headers={"x-request-id": "req_77"},
+)
+
+
+def test_a_refusal_is_the_reply_of_the_call_and_nothing_is_raised() -> None:
+    server = Server(FLAGGED)
+
+    reply = caller(server, classify=refusing).call(BODY, read)
+
+    assert isinstance(reply, ModelResponse)
+    # The category is the provider's error code, and it is the stop value too.
+    assert (reply.refusal, reply.stop_reason) == ("flagged_prompt", "flagged_prompt")
+    assert (reply.text, reply.refusal_text, reply.request_id) == ("", "Not this.", "req_77")
+    # An error body names no model and reports no usage: nothing is filled in.
+    assert (reply.model, reply.input_tokens, reply.output_tokens) == (None, None, None)
+    assert reply.raw == FLAGGED.body
+    assert len(server.requests) == 1 and server.waits == []
+
+
+def test_a_refusal_is_never_sent_again_whatever_the_reply_says_about_retrying() -> None:
+    for header in ("false", "true"):
+        server = Server(Reply(400, FLAGGED.body, headers={"x-should-retry": header}))
+
+        reply = caller(server, classify=refusing).call(BODY, read)
+
+        assert reply.refusal == "flagged_prompt"
+        assert len(server.requests) == 1 and server.waits == []
+
+
+def test_a_refusal_after_a_retry_ends_the_call_with_the_refusal() -> None:
+    server = Server(BUSY, BUSY, FLAGGED)
+
+    reply = caller(server, classify=refusing).call(BODY, read)
+
+    assert reply.refusal == "flagged_prompt"
+    assert len(server.requests) == 3 and server.waits == list(RETRY_WAITS[:2])
+
+
+def test_a_refusal_with_no_code_is_named_by_its_type_and_one_with_neither_is_refused() -> None:
+    always = lambda status, error: Kind.REFUSED  # noqa: E731
+    by_type = Reply(400, {"error": {"type": "policy_error", "message": "no"}})
+    bare = Reply(400, text="no")
+
+    assert caller(Server(by_type), classify=always).call(BODY, read).refusal == "policy_error"
+    reply = caller(Server(bare), classify=always).call(BODY, read)
+    assert (reply.refusal, reply.refusal_text, reply.raw) == ("refused", "no", {})
+
+
+def test_the_refusal_text_is_cleaned_like_any_error_text() -> None:
+    long = "x" * (MAX_ERROR_TEXT + 50)
+    body = {"error": {"code": "flagged_prompt", "message": f"key {KEY}\n{long}"}}
+
+    reply = caller(Server(Reply(400, body)), classify=refusing).call(BODY, read)
+
+    assert reply.refusal_text is not None
+    assert KEY not in reply.refusal_text and "\n" not in reply.refusal_text
+    assert reply.refusal_text.startswith("key [api key] xxx")
+    assert len(reply.refusal_text) == MAX_ERROR_TEXT and reply.refusal_text.endswith("...")
+
+
+def test_the_request_id_of_a_refusal_comes_from_the_body_or_else_the_header() -> None:
+    in_body = Reply(
+        400, {**FLAGGED.body, "request_id": "req_body"}, headers={"x-request-id": "req_header"}
+    )
+    neither = Reply(400, FLAGGED.body)
+
+    assert caller(Server(in_body), classify=refusing).call(BODY, read).request_id == "req_body"
+    assert caller(Server(FLAGGED), classify=refusing).call(BODY, read).request_id == "req_77"
+    assert caller(Server(neither), classify=refusing).call(BODY, read).request_id is None
+
+
+def test_no_client_calls_a_plain_400_a_refusal() -> None:
+    # `by_status` never says so: a client must name the code.
+    assert Kind.REFUSED not in {by_status(status) for status in range(100, 600)}
+    assert [kind.value for kind in Kind] == [
+        "transient",
+        "no answer",
+        "run-fatal",
+        "stops the batch",
+        "refused",
+    ]
+
+
 # --- what an error may hold ------------------------------------------------------
 
 

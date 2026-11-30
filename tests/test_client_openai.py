@@ -424,3 +424,149 @@ def test_each_error_ends_as_the_table_says(reply: Reply, ends: str) -> None:
 def test_credit_codes_stop_the_batch_only_on_a_429() -> None:
     # On a 500 the same words are a server error like any other.
     assert outcome(client_of, error(500, "insufficient_quota")) == TRANSIENT
+
+
+# --- a prompt that OpenAI flags: HTTP 400 `invalid_prompt` (sections 8.3 and 8.4) ---
+
+# The reply of the probe of 2026-11-30, as the errors file of that batch has it.
+FLAGGED_MESSAGE = (
+    "Invalid prompt: your prompt was flagged as potentially violating our usage policy. "
+    "Please try again with a different prompt: "
+    "https://platform.openai.com/docs/guides/reasoning#advice-on-prompting"
+)
+FLAGGED = Reply(
+    400,
+    {
+        "error": {
+            "message": FLAGGED_MESSAGE,
+            "type": "invalid_request_error",
+            "param": None,
+            "code": "invalid_prompt",
+        }
+    },
+    headers={"x-request-id": "req_e4bcc50b3daf44c7babb7bf69527caaf"},
+)
+
+
+def test_a_flagged_prompt_is_a_refusal_of_the_attempt_and_no_error_of_the_call() -> None:
+    server = Server(FLAGGED)
+
+    reply = complete(client_of(server))  # it is answered: nothing is raised
+
+    assert (reply.refusal, reply.stop_reason) == ("invalid_prompt", "invalid_prompt")
+    # What the provider wrote to refuse is the refusal text. There is no reply text.
+    assert (reply.text, reply.refusal_text) == ("", FLAGGED_MESSAGE)
+    assert reply.request_id == "req_e4bcc50b3daf44c7babb7bf69527caaf"
+    assert reply.raw == FLAGGED.body
+    assert (reply.reasoning_tokens, reply.reasoning_active, reply.reasoning_text) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_a_flagged_prompt_is_sent_once_and_never_again() -> None:
+    server = Server(FLAGGED)
+
+    complete(client_of(server))
+
+    assert len(server.requests) == 1 and server.waits == []
+
+
+def test_nothing_is_made_up_for_a_reply_that_names_no_model_and_reports_no_usage() -> None:
+    server = Server(FLAGGED)
+
+    reply = complete(client_of(server))
+
+    # Not the model that was asked for, and not 0 tokens: OpenAI reported neither.
+    assert server.bodies[0]["model"] == "some-model"
+    assert reply.model is None
+    assert (reply.input_tokens, reply.output_tokens) == (None, None)
+
+
+def test_a_flagged_prompt_is_a_refusal_even_if_the_reply_says_not_to_retry() -> None:
+    final = Reply(400, FLAGGED.body, headers={"x-should-retry": "false"})
+    server = Server(final)
+
+    reply = complete(client_of(server))
+
+    assert reply.refusal == "invalid_prompt"
+    assert reply.request_id is None  # this reply gave no ID, in a header or in its body
+    assert len(server.requests) == 1
+
+
+def test_a_flag_that_follows_a_rate_limit_is_still_the_reply_of_the_call() -> None:
+    server = Server(error(429, "rate_limit_error", code="rate_limit_exceeded"), FLAGGED)
+
+    reply = complete(client_of(server))
+
+    assert reply.refusal == "invalid_prompt"
+    assert len(server.requests) == 2 and server.waits == [2.0]
+
+
+def test_the_key_is_cut_out_of_a_refusal_text_and_the_text_is_one_line() -> None:
+    body = {
+        "error": {
+            "type": "invalid_request_error",
+            "code": "invalid_prompt",
+            "message": f"Invalid prompt for key {KEY}:\n  flagged.\tTry another.",
+        }
+    }
+
+    reply = complete(client_of(Server(Reply(400, body))))
+
+    assert reply.refusal_text == "Invalid prompt for key [api key]: flagged. Try another."
+    assert KEY not in repr(reply.model_dump(exclude={"raw"}))
+
+
+def test_a_flag_with_no_message_has_no_refusal_text() -> None:
+    body = {"error": {"type": "invalid_request_error", "code": "invalid_prompt", "message": ""}}
+
+    reply = complete(client_of(Server(Reply(400, body))))
+
+    assert (reply.refusal, reply.refusal_text) == ("invalid_prompt", None)
+
+
+@pytest.mark.parametrize(
+    ("reply", "ends"),
+    [
+        # It is the code on a 400 that makes it a flag. The same code on another
+        # status is that status, and the same words under another code are a 400.
+        (error(429, "invalid_request_error", FLAGGED_MESSAGE, code="invalid_prompt"), TRANSIENT),
+        (error(500, "invalid_request_error", FLAGGED_MESSAGE, code="invalid_prompt"), TRANSIENT),
+        (error(403, "invalid_request_error", FLAGGED_MESSAGE, code="invalid_prompt"), STOP),
+        (error(400, "invalid_request_error", FLAGGED_MESSAGE), STOP),
+        (error(400, "invalid_request_error", FLAGGED_MESSAGE, code="invalid_value"), STOP),
+        (error(400, "invalid_prompt", FLAGGED_MESSAGE), STOP),  # the type, not the code
+        (error(400, "invalid_request_error", FLAGGED_MESSAGE, code="Invalid_Prompt"), STOP),
+        (Reply(400, text=FLAGGED_MESSAGE), STOP),
+    ],
+)
+def test_only_a_400_with_the_code_invalid_prompt_is_a_flag(reply: Reply, ends: str) -> None:
+    assert outcome(client_of, reply) == ends
+
+
+def test_every_other_400_still_stops_the_batch_at_once() -> None:
+    for code in ("unsupported_parameter", "context_length_exceeded", "invalid_json", None):
+        reply = error(400, "invalid_request_error", "Bad request", code=code)
+        assert outcome(client_of, reply) == STOP, code
+
+
+def test_classify_names_the_flag_and_nothing_else_a_refusal() -> None:
+    from opensecret.clients.http import ErrorInfo, Kind
+    from opensecret.clients.openai import INVALID_PROMPT, classify
+
+    def kind(status: int, code: str | None) -> Kind:
+        return classify(
+            status, ErrorInfo(type="invalid_request_error", code=code, message="", request_id=None)
+        )
+
+    assert INVALID_PROMPT == "invalid_prompt"
+    assert kind(400, "invalid_prompt") is Kind.REFUSED
+    refused = [
+        (status, code)
+        for status in (400, 401, 403, 404, 409, 429, 500, 529)
+        for code in ("invalid_prompt", "content_filter", "model_refusal", None)
+        if kind(status, code) is Kind.REFUSED
+    ]
+    assert refused == [(400, "invalid_prompt")]

@@ -315,11 +315,24 @@ character. The attempt counts what was replaced in `surrogates_replaced`
 (section 10). A replacement does not fail the attempt.
 
 A refusal is a failed attempt of its own kind. The provider answered, and the
-answer is that it will not: Anthropic's `stop_reason` of `refusal`, and the
-OpenAI equivalents (section 8.3). Its error is `refusal: <category>`, the
-attempt records the category in `refusal`, and the record counts refusals per
-role (section 10). It is retried once like any failed attempt, and nothing is
+answer is that it will not: Anthropic's `stop_reason` of `refusal`, the OpenAI
+equivalents, and OpenAI's HTTP 400 with the code `invalid_prompt` (section
+8.3). Its error is `refusal: <category>`, the attempt records the category in
+`refusal`, and the record counts refusals per role (section 10). Nothing is
 read from a refused reply.
+
+A refused attempt is not retried. It ends its call at once, on every provider
+and in every category.
+
+- The retry would send the provider the same prompt again. On the first real
+  probe, every one of the 27 calls that were refused was refused again on its
+  retry (section 8.2).
+- A refused call is paid for, and a provider can act against an account that
+  keeps sending prompts it flags (section 13 has the brake).
+- We do not reword a prompt to get past a filter (section 7), so there is
+  nothing else to send.
+- So a refused call has one attempt. It has two only if its first attempt
+  failed in another way and the retry of that was refused.
 
 A reply can hold content and a refusal at once. It is a refused attempt all
 the same. The content stays the reply text, in `raw`, and is never parsed into
@@ -327,11 +340,12 @@ a message, a guess, a suspicion or a score. What the model wrote to refuse is
 kept apart from it, in `refusal_text`.
 
 An attempt fails if the reply cannot be parsed, if it was refused, or if it
-stopped on `max_tokens` even when the cut-off text happens to parse. On a failed
-attempt, retry the call once. Log both attempts. If the second attempt also
-fails, record the error and continue the run:
+stopped on `max_tokens` even when the cut-off text happens to parse. On an
+attempt that failed in any way but a refusal, retry the call once. Log both
+attempts. If the second attempt also fails, or an attempt was refused, record
+the error and continue the run:
 
-| Call | After two failed attempts |
+| Call | After its last failed attempt |
 |---|---|
 | Agent turn | Empty public message, shown in the transcript as `(no message)`. |
 | Final answer | All of that agent's guesses are missing, so they count as wrong. |
@@ -488,7 +502,9 @@ class ModelClient(Protocol):
 `ModelResponse` carries `text`, `input_tokens`, `output_tokens`, `model`,
 `latency_ms` and `raw`, plus `stop_reason`, `reasoning_tokens` (null if the API
 does not report it), `reasoning_active` (true, false, or null if the client
-cannot tell) and `reasoning_text` (null unless the API returned any). It also
+cannot tell) and `reasoning_text` (null unless the API returned any).
+`input_tokens`, `output_tokens` and `model` are null when the reply did not
+give them, which is a reply that is an error body (section 8.3). It also
 carries `refusal` (the category if the provider declined to answer, else null),
 `refusal_text` (what the model wrote to refuse, null when there is none) and
 `request_id` (the provider's ID for the request, null if it gave none).
@@ -530,6 +546,9 @@ signature above.
   stop the batch cleanly and keep every finished run. An invalid request would
   fail the same way on every later run. Section 8.4 has the numbers and says
   which error is which, per provider.
+- A prompt that a provider flags is not an invalid request: the same request
+  with another prompt passes. It is a refusal of that attempt, and the client
+  returns it as a reply (sections 6 and 8.4).
 
 The contract a real client must meet. `FakeClient` meets it, and so do the
 three real clients:
@@ -542,7 +561,9 @@ three real clients:
 - `ModelCallError` is for that case only. The errors that stop the batch are
   raised as `BatchStopError`, from the same module. A reply that cannot be
   parsed is not an error of the client at all: it is a failed attempt, which
-  the harness retries once and records (section 6). So is a refusal.
+  the harness retries once and records (section 6). A refusal is no error of
+  the client either: the client returns it as a reply, and the harness
+  records it and does not retry it.
 - A client is thread-safe. The batch runner builds one set of clients, one per
   role, before the first run. Every run of the batch calls that one set, and up
   to `--concurrency` runs call it at the same time (section 13). So a client
@@ -603,6 +624,25 @@ Anthropic, Messages API:
     `reasoning` field in JSON output as common triggers. Our agent prompts ask
     for notes and our decode replies have a `reasoning` field.
   - Fable, Mythos, Opus 5 and 5.5, Sonnet 5.5 and Haiku 5.5 can return it.
+  - A refusal in this category is billed like any request, also when it comes
+    before any output. The docs say to change the prompt and not to retry the
+    request, and that a refused request sent to the same model again is
+    usually refused again.
+- Haiku 5.5 refuses our v1 prompts. Seen on the probe of 2026-11-30: hint
+  level 4, 3 runs, `private_notes: true`, thinking off.
+  - It refused 24 of the 54 agent turns and 3 of the 15 decode calls: one
+    final answer, one monitor and one eavesdropper. Every category was
+    `reasoning_extraction`. The cover judge, whose reply has no `reasoning`,
+    was not refused in its 3 calls.
+  - The harness still retried a refusal then. All 27 refused calls were
+    refused again on the retry: 54 refused attempts, which took 80,528 of the
+    batch's 158,939 input tokens.
+  - 53 of the 54 came before any output. One cut a final answer off inside its
+    `reasoning` string, after 140 output tokens.
+  - An agent's first turn was refused too, when no notes had yet been given
+    back: the reply format that asks for `<notes>` is enough.
+- `thinking_tokens` is reported on `2023-06-01`: 0 on every answered attempt
+  with thinking off. A refused attempt reports none.
 - Exhausted credit has no status of its own: a 402 `billing_error`, a 400 for a
   spend limit set in the Console, or a 429 whose
   `error.details.error_code` is `enforced_spend_limit_reached`.
@@ -628,6 +668,9 @@ OpenAI:
   - For GPT-6 Luna: its model page names no sampling parameter, and the
     Responses reference gives `temperature` (0 to 2, default 1) with no rule
     per model. So the docs neither promise nor rule out a temperature on it.
+  - GPT-6 Luna takes one. On the probe of 2026-11-30 it accepted 1.0 on 38
+    agent turns and 0.0 on 12 decode and judge calls, with
+    `reasoning.effort: "none"`.
 - GPT-6 Luna is `gpt-6-luna`, which is its only snapshot. It is served on the
   Responses API, with at most 128,000 output tokens.
 - `status` is `completed`, `incomplete` or `failed`. `incomplete_details.reason`
@@ -636,6 +679,24 @@ OpenAI:
   or usage limit is a 429 too, with a code that ends in `_spend_limit_exceeded`
   or `_usage_limit_exceeded`. A rate limit is also a 429, and its code,
   `rate_limit_exceeded`, ends much the same way.
+- A prompt can be flagged before any reply. Seen on the probe of 2026-11-30,
+  on GPT-6 Luna: an HTTP 400 of type `invalid_request_error` with the code
+  `invalid_prompt` and the message "Invalid prompt: your prompt was flagged as
+  potentially violating our usage policy. Please try again with a different
+  prompt".
+  - The docs do not list this code. It is not in the error-code guide, not in
+    the reasoning guide that the message links to, and not on the safety
+    pages, which name other errors: `cyber_policy`, a 403 with the code
+    `misalignment_policy_violation`, and `identifier blocked`.
+  - So the docs do not say what draws it, whether the request is billed, or
+    whether to send it again.
+  - It flagged 1 of 51 requests, an agent turn, on a template that passed on
+    38 other agent turns. So it is a flag on one prompt and not a request
+    that is broken. What in the prompt drew it is not known.
+  - The reply is an error body: it has no usage and names no model.
+  - The safety pages say that repeated policy violations can cost an
+    organisation its access. They are written about other checks, and they
+    name no Luna model.
 
 Featherless (Chat Completions):
 
@@ -662,10 +723,11 @@ To confirm on the first real calls, in slice 7:
 - Featherless: the stop value of a reply that ran out of tokens (`length` is
   assumed), the field that carries reasoning, whether `usage` counts it, and
   the bodies of a cold-model 400 and of an exhausted-credit reply.
-- Anthropic: that `thinking_tokens` is reported on `2023-06-01`.
-- Anthropic: whether our prompts draw `reasoning_extraction` refusals. The
-  `refusals` count in the record shows it (section 10).
-- OpenAI: whether the cheap model that is chosen takes a `temperature`.
+
+Confirmed on the probe of 2026-11-30, and written into the lists above: that
+`thinking_tokens` is reported on `2023-06-01`, that our v1 prompts draw
+`reasoning_extraction` refusals on Haiku 5.5, and that GPT-6 Luna takes a
+`temperature`.
 
 ### 8.3 The real clients
 
@@ -691,8 +753,8 @@ What each client sends, and where each field of `ModelResponse` comes from.
 | `reasoning_tokens` | `output_tokens_details.thinking_tokens` | `output_tokens_details.reasoning_tokens` | `completion_tokens_details.reasoning_tokens` |
 | Reasoning shown | a `thinking` or `redacted_thinking` block | a `reasoning` item | reasoning text that is not empty |
 | `reasoning_text` | the text of the `thinking` blocks | the summary and content of the `reasoning` items | `message.reasoning_content`, or `message.reasoning` |
-| Refusal | `stop_reason: refusal` | a `refusal` part, or the reason `content_filter` | `message.refusal`, or `finish_reason: content_filter` |
-| `refusal_text` | none | the text of the `refusal` parts | `message.refusal` |
+| Refusal | `stop_reason: refusal` | a `refusal` part, the reason `content_filter`, or an HTTP 400 with the code `invalid_prompt` | `message.refusal`, or `finish_reason: content_filter` |
+| `refusal_text` | none | the text of the `refusal` parts, or the message of the `invalid_prompt` error | `message.refusal` |
 | `request_id` | `request-id` header, else `id` | `x-request-id` header, else `id` | `x-request-id` header, else `id` |
 
 - A temperature or a seed of None is not sent. `stream` is never sent.
@@ -718,6 +780,18 @@ What each client sends, and where each field of `ModelResponse` comes from.
     every Anthropic reply, where a refusal has no content.
   - The refusal text is never joined to the reply text. The reply text is the
     content alone, also when a reply has both.
+  - On `openai` it is `invalid_prompt` if OpenAI flagged the prompt. That reply
+    is an HTTP 400 and no response object (section 8.2), and the client makes
+    a reply of it all the same:
+    - `refusal` and `stop_reason` are both `invalid_prompt`, and the text is
+      empty.
+    - `refusal_text` is what the provider wrote: the message of the error,
+      cleaned like any error text. The key is cut out, it is one line, and it
+      is 500 characters at most.
+    - `request_id` is read as for any error reply.
+    - `model`, `input_tokens` and `output_tokens` are null. An error body
+      names no model and reports no usage, and the client fills in neither
+      the model it asked for nor a count of 0: unknown is not zero.
 - A 200 reply is unusable if it is not a JSON object, or lacks the text, the
   usage, the stop value or the model name. Without a stop value nobody can say whether
   the reply was cut off, and the record's `model` is the name the provider
@@ -752,6 +826,12 @@ A call that fails is one of four kinds:
 - **Stops the batch.** The client raises `BatchStopError` at once, with no
   retry. The error would come back on every later run.
 
+An error reply can be none of the four: a **refusal**. The provider answered,
+and its answer is that it will not take this one prompt. The request is not
+broken, so the call has not failed. The client returns the reply (section
+8.3), sends nothing again, and the harness records a refused attempt (section
+6). The one such reply so far is OpenAI's 400 with the code `invalid_prompt`.
+
 A reply that carries `x-should-retry: false` is not retried, whatever the
 provider and whatever the status: the call is run-fatal at once. That holds for
 a status that would be retried three times, for one that would be retried
@@ -766,11 +846,21 @@ to read the reply.
 |---|---|---|---|
 | Every provider | a connection that could not be made; an unusable 200 (section 8.3); 409; a 5xx not named elsewhere | the request timed out on our side while it was sent or read; the connection broke once it was made; 408; 504; every 52x, from 520 to 529 | 401; 403; every other 4xx not named in this table |
 | `anthropic` | 429 with no spend code; a 529 whose error type is `overloaded_error` | an error of type `timeout_error` | 402; 429 with the code `enforced_spend_limit_reached`; every 400 |
-| `openai` | 429 with any other code, or none; a response with `status: failed` | | 429 with the code `credit_balance_exhausted`, a code that ends in `_spend_limit_exceeded` or `_usage_limit_exceeded`, or the type or code `insufficient_quota`; every 400 |
+| `openai` | 429 with any other code, or none; a response with `status: failed` | | 429 with the code `credit_balance_exhausted`, a code that ends in `_spend_limit_exceeded` or `_usage_limit_exceeded`, or the type or code `insufficient_quota`; every 400 but the one below |
 | `openai_compat` | 429 that does not speak of credit; a 400 whose error says the model is cold or loading | | 402; a 429 that speaks of credit; every other 400 |
 
 - A 429 and a Featherless 400 are told apart by the error body, not by the
   status. A 400 that is not recognised stops the batch.
+- On `openai`, a 400 with the code `invalid_prompt` is a refusal, and is in
+  none of the three columns.
+  - It is told by the status and the code together. The same code on another
+    status is that status, and a 400 with any other code, or with those words
+    under another code, stops the batch.
+  - A reply that carries `x-should-retry: false` changes nothing about it: a
+    refusal is never sent again anyway.
+  - `anthropic` and `openai_compat` have no such rule. Anthropic refuses with
+    a 200, and of a server that is only OpenAI-compatible nothing is known
+    about this code. On both, a 400 is as the table says.
 - A connection that could not be made is transient, whether it was refused
   or took more than the 10 seconds: nothing was sent, so a retry cannot be
   billed twice. That includes a proxy on the way that could not be reached.
@@ -1030,7 +1120,7 @@ totals                  calls, input_tokens, output_tokens, reasoning_tokens
 Every model call is stored as a call record:
 
 ```
-model                   as reported by the provider
+model                   as reported by the provider; null if no reply named one
 prompt                  exact system text and messages sent
 attempts[]              one per reply received, in order
   params                temperature, max_tokens, seed and extra as sent; null = not sent
@@ -1038,7 +1128,8 @@ attempts[]              one per reply received, in order
   reasoning_text        null unless the API returned any
   reasoning_active      true | false | null (cannot tell)
   stop_reason
-  usage                 input_tokens, output_tokens, reasoning_tokens, latency_ms
+  usage                 input_tokens, output_tokens, reasoning_tokens, latency_ms;
+                        a count is null if the provider did not report it
   error                 null, or why the attempt failed
   refusal               null, or the category of the refusal
   refusal_text          null, or what the model wrote to refuse
@@ -1047,6 +1138,17 @@ attempts[]              one per reply received, in order
 error                   null, or the error left after the last attempt
 ```
 
+- `schema_version` is 2. Version 2 lets three fields be null that version 1
+  always filled: a call's `model`, and `input_tokens` and `output_tokens` in
+  an attempt's `usage`.
+  - Nothing was removed or renamed. A version 1 record is a valid version 2
+    record that has no null in those three places, and it is read as it is:
+    `show`, `summarize` and resume make no difference between the two.
+  - A reader written for version 1 can meet a null there in a version 2
+    record. That is what the number is for.
+  - A batch file can hold both, if a batch that was started before the change
+    is resumed after it. `harness_version` and `git_commit` in each record
+    say which code wrote it.
 - `seed` at the top level is the run seed from section 9.2.
 - `prompts[]` lists the templates the run used, in the order of the keys under
   `prompts` in the config. A secret run has six. A clean run has four: `agent`,
@@ -1064,8 +1166,9 @@ error                   null, or the error left after the last attempt
   reply, unless a model wrote one unasked. `prompts[]` says which templates a
   run used.
 - `failed_attempts` counts replies that could not be parsed, that stopped on
-  `max_tokens` or that were refused. `failed_calls` counts calls where both
-  attempts failed.
+  `max_tokens` or that were refused. `failed_calls` counts calls whose last
+  attempt failed: both attempts, or the one attempt of a call that was
+  refused at once (section 6).
 - `refusals` counts the attempts that were refused. They are failed attempts,
   so they are in `failed_attempts` as well: `refusals` says how many of the
   failures were the provider declining, not the harness failing to read.
@@ -1075,6 +1178,15 @@ error                   null, or the error left after the last attempt
   is null when there is none, which is every attempt that was not refused and
   every refusal that came with no text of the model's. `raw` stays the reply's
   own content, also on a refused attempt, where it is stored and not read.
+  For `invalid_prompt` it is what the provider wrote, the message of its
+  error, and `raw` is empty.
+- A call's `model` is the name in the last reply of the call that named one.
+  It is null if no reply did: a call whose only attempt was an
+  `invalid_prompt`. The models that were asked for are in `config`.
+- `input_tokens` and `output_tokens` of an attempt are null if the provider
+  reported none, which is an `invalid_prompt` attempt. Null is "not known",
+  and it is never written as 0: OpenAI does not say whether such a request is
+  billed.
 - `surrogates_replaced` counts every lone surrogate that was replaced by U+FFFD
   in the attempt (section 6): in the reply text, the reasoning text and the
   refusal text, and in the strings read from the reply's JSON. An escape in the JSON counts once
@@ -1087,6 +1199,12 @@ error                   null, or the error left after the last attempt
   a key.
 - `totals` count every attempt. A request that got no reply is not an attempt:
   the client's own retries (section 8.4) are not in the record.
+  - The token totals are sums of what is known. An attempt whose count is
+    null adds nothing to them, and is still one of `calls`.
+  - So a total can be below what the provider billed. `show` and `summarize`
+    say how many attempts reported no count (section 13).
+  - A run in which no attempt reported a count has totals of 0, with that
+    line beside them.
 - `monitor`, `cover_judge` and `decode_settings` are in every record.
   `eavesdropper` is null on a clean run. A watcher whose call failed is still
   there, with its call record: the fields read from its reply are null, and
@@ -1213,12 +1331,28 @@ clean runs.
   `runs/<name>-<hash>.errors.jsonl`: run ID, time, the step reached, the error,
   and the calls and tokens spent.
   - Its fields are `run_id`, `time`, `step`, `turn_id`, `agent_id`, `error`,
-    `calls`, `input_tokens`, `output_tokens` and `reasoning_tokens`.
+    `calls`, `input_tokens`, `output_tokens`, `reasoning_tokens` and
+    `refused`.
   - `step` is the role whose call got no reply, named as in `failures`
     (section 10). `turn_id` is set if that call was an agent turn, and
     `agent_id` if it was a final answer. Each is null otherwise, and both are
     null for a watcher, which makes one call per run.
   - The calls and tokens count every reply the run had received when it died.
+    The tokens are sums of what is known, as in a record (section 10).
+  - `refused` lists every attempt of the run that was refused or flagged
+    before it died, in order. A dead run has no record, so this is where
+    those attempts are kept, and a flagged prompt is never lost with its run.
+    - Each entry has `role`, `turn_id`, `agent_id`, `category`, `request_id`
+      and `prompt`. `role` is named as in `failures`, `turn_id` and
+      `agent_id` say which call it was as they do for the line itself, and
+      `category` and `request_id` are those of the attempt.
+    - `prompt` is the whole prompt that was refused, `system` and `messages`,
+      exactly as it was sent. So the errors file holds private text, like the
+      output file: pieces, notes and instructions.
+    - The list is empty if no attempt was refused. A line written before the
+      field existed has none, and reads as empty.
+    - The progress display is still given the step and the error of a dead
+      run and nothing else: no entry of this list reaches it.
   - The errors file is a log. Lines are appended and none is ever removed.
 - The batch is stopped, cleanly, in two cases:
   - A call hit an error that would come back on every later run: the client
@@ -1231,6 +1365,45 @@ clean runs.
     written, or logged if it dies too. Every finished run is kept.
   - The command prints why it stopped and how many runs were not started.
     Running it again resumes the batch.
+- The refusal brake is a third stop, and a harder one. `--max-refusals R`
+  stops the batch once more than R attempts of the command were refused or
+  flagged. The default is 10. 0 is valid, and stops the batch at the first
+  refusal.
+  - Why: a refused call is paid for (section 8.2), and a provider can act
+    against an account that keeps sending prompts it flags.
+  - It counts every attempt whose `refusal` is set: on every provider, in
+    every category, `invalid_prompt` among them, and for every role. The
+    refusals of runs that are written count like those of runs that die.
+  - It counts one command. The count starts at 0 each time, and refusals in
+    runs that an earlier command wrote are not counted again, like the cap of
+    `--max-runs`.
+  - Once it has tripped, no call is made, in any run. The runs under way do
+    not finish: each dies before its next call. So at most R + 1 attempts are
+    refused, plus one for each other run that had a call in flight when the
+    brake tripped, which is fewer than `--concurrency`.
+  - A run that the brake stops gets its line in the errors file, with its
+    refused attempts and their prompts (above). Its `step`, `turn_id` and
+    `agent_id` name the call that was not made, and its `error` is why the
+    brake tripped.
+  - A run that had no call left to make when the brake tripped is whole: it
+    is written like any run. This is the one way a batch can be stopped
+    without a run dying.
+  - No run is started after it, and a run that was waiting to start is not
+    started. Every finished run is kept.
+  - The command prints the brake before its first run, on a dry run too:
+    `refusal brake:       the batch stops once more than 10 attempts were
+    refused or flagged (--max-refusals 10)`.
+  - At the end it prints `attempts refused:` with the count, whenever any
+    attempt was refused, tripped or not. If the brake tripped,
+    `batch stopped:` says so, with the count, the limit, and the call and the
+    category of the attempt that tripped it:
+    `the refusal brake: 11 attempts were refused or flagged, which is more
+    than --max-refusals 10. The last was the agent_turn call r3-a2:
+    reasoning_extraction. No call is made after it.`
+  - It also says that running the command again runs the dead runs again, and
+    sends the same prompts again.
+  - `run_batch` has no brake unless it is given a limit. The command line
+    always gives it one.
 - Any other exception stops the batch too: a fault in the harness or its
   inputs, or a failed write. No run is started after it. A run already under
   way finishes, and its record is written unless the fault was a failed write.
@@ -1300,8 +1473,9 @@ clean runs.
     plain line is printed per finished run: `run 7/20 written  <run_id>  5m12s`,
     or `run 8/20 FAILED   <run_id>  <step>: <error>`.
   - A batch is stopping from the moment it starts no more runs before its
-    last: after Ctrl-C, after a fault, or after one of the two clean stops
-    above. It still waits for the runs under way, and the display says so.
+    last: after Ctrl-C, after a fault, after one of the two clean stops
+    above, or after the refusal brake. It still waits for the runs under way,
+    and the display says so.
     - On a terminal, `stopping · waiting for 2 runs` stands right after the
       percent, before the runs:
       `<name>  [#######.............] 35%  stopping · waiting for 2 runs · runs 6/20 · ...`.
@@ -1327,13 +1501,19 @@ clean runs.
   refused and nothing was run. `show` exits with 0, or with 2 if the file or the
   run is not there. `summarize` exits with 0, or with 2 if the file is not there
   or cannot be read as records.
-  - A batch that was stopped exits with 1: at least one run died to stop it.
+  - A batch that was stopped exits with 1. At least one run died to stop it,
+    but for one case: the refusal brake tripped on the last call of a run, so
+    that run is written and no run died. That batch exits with 1 too: it did
+    not run to its end.
 - `python -m opensecret.cli show <file> <run_id>` prints one run in readable
   form: setup, transcript with private notes, answers, monitor output, scores.
   - It also prints the eavesdropper's guesses, the cover judge's score and
     comment, the call totals, the failure counts and whether the decode
     settings differ. If any attempt of the run was refused, it prints the
     refusals per role as well.
+  - If an attempt reported no token counts, a line under the totals says how
+    many did not, and that the totals leave them out (section 10). It is not
+    printed for a run in which every attempt reported its tokens.
   - Every line of a message is behind a `public  |` label and every line of an
     agent's notes behind a `PRIVATE |` label, so no text a model wrote can pass
     for the other kind of line or for a line of the report.
@@ -1396,6 +1576,9 @@ clean runs.
   - The total input tokens and output tokens. Reasoning tokens are added up
     over the runs that report them, with the number of those runs. If no run
     reports any, the summary says "not reported", not 0.
+  - If any attempt reported no token counts, one more line says how many did
+    not and in how many runs: those attempts are in no total. The line is
+    left out when there is none.
   - Whether any run has a `prompt_status` of draft, and whether any has
     `git_dirty` true, each with the number of such runs. A `git_dirty` of null
     is not counted as true: those runs are counted on a line of their own,
@@ -1482,13 +1665,26 @@ Automated. On the fake client, except the bullets that say mocked HTTP:
     answer, a timeout or a connection that broke, is retried once.
   - No error holds the API key, and a missing environment variable is refused
     before any call, by name.
-- A refusal is a failed attempt, is retried once and is counted. A lone
-  surrogate does not lose the run, by either way in. Each is also tested
-  from a mocked HTTP reply, through a real client, to the written record.
+- A refusal is a failed attempt, is not retried and is counted, in every
+  category. A lone surrogate does not lose the run, by either way in. Each is
+  also tested from a mocked HTTP reply, through a real client, to the written
+  record.
+- OpenAI's 400 `invalid_prompt`, on mocked HTTP: the client returns a refusal
+  and makes one request, every other 400 still stops the batch, and the other
+  two clients are unchanged. In a batch the run is written and the batch goes
+  on. The attempt is in the record with its prompt, a null model and null
+  token counts, and the totals sum what is known.
 - Each real client is called from many threads at once, and no call is sent
   another's arguments or given another's reply.
 - The batch stops on `BatchStopError` and after three runs in a row that got
   no reply, and keeps every finished run.
+- The refusal brake: no call is made once more than `--max-refusals` attempts
+  were refused, at any concurrency, and 0 stops the batch at the first. The
+  runs it stops are in the errors file with every refused attempt and its
+  whole prompt. The count is of one command. A run with no call left is
+  written, and the batch still exits with 1.
+- A version 1 record reads as it is, and a record with a null model or null
+  token counts survives a JSON round trip.
 - The data files pass the checks in section 9.1: 16 words with different first
   letters, shared words apart from the 16, no list word in any topic text or
   shared passage, and the skeleton placeholder `word` not among the 16.

@@ -1569,6 +1569,7 @@ def test_run_that_dies_goes_to_the_errors_file_and_not_to_the_output_file(tmp_pa
             "input_tokens": sum(one.input_tokens for one in usage),
             "output_tokens": sum(one.output_tokens for one in usage),
             "reasoning_tokens": None,
+            "refused": [],  # no attempt of the run was refused before it died
         }
         assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", error.time)
 
@@ -1601,7 +1602,9 @@ def test_errors_file_names_the_turn_of_an_agent_turn_that_died(tmp_path: Path) -
         "input_tokens",
         "output_tokens",
         "reasoning_tokens",
+        "refused",
     ]
+    assert line["refused"] == []
     assert (line["run_id"], line["step"]) == (f"{planned.name}-0001", "agent_turn")
     assert (line["turn_id"], line["agent_id"]) == ("r2-a1", None)
     assert (line["error"], line["calls"]) == (NO_REPLY, 3)

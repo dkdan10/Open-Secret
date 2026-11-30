@@ -27,7 +27,9 @@ class ModelCallError(Exception):
     way (authentication, exhausted credit, a request the provider rejects as
     invalid) stops the batch, so a client raises `BatchStopError` for it. A
     reply that cannot be parsed is no error of the client: it is a failed
-    attempt, which the harness retries once and records (section 6).
+    attempt, which the harness retries once and records (section 6). Nor is a
+    refusal: the client returns it as a reply, and the harness records it and
+    does not retry it.
     """
 
 
@@ -38,6 +40,10 @@ class BatchStopError(Exception):
     rejects as invalid. The client raises it at once, with no retry. The run
     that made the call dies, and the batch runner starts no run after it and
     keeps every finished one (section 13).
+
+    A prompt that the provider flags is not one of these: the same request
+    with another prompt would pass. It is a refusal, and it is returned as a
+    reply (section 8.4).
 
     The message goes into the errors file and onto the terminal, so it must
     never hold an API key.
@@ -65,9 +71,13 @@ class ModelResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     text: str
-    input_tokens: int
-    output_tokens: int
-    model: str  # as reported by the provider
+    # None if the provider reported no count. A reply that is an error body has
+    # no usage (section 8.3): what it cost is not known, and unknown is not zero.
+    input_tokens: int | None
+    output_tokens: int | None
+    # As reported by the provider. None if the reply named no model: the client
+    # never fills in the name it asked for.
+    model: str | None
     latency_ms: int
     raw: dict[str, Any]  # the provider's response payload
     stop_reason: str

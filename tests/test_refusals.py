@@ -1,9 +1,10 @@
 """Refusals and request IDs in a run (SPEC.md sections 6 and 10).
 
 A refusal is a reply in which the provider declines to answer. The client
-reports its category, and the harness fails the attempt, retries it once like
-any failed attempt, and counts it. The clients here are stubs: what a real
-client reports as a refusal is in the tests of each client.
+reports its category, and the harness fails the attempt and counts it. A
+refused attempt is not retried: it ends its call, on every provider and in
+every category. The clients here are stubs: what a real client reports as a
+refusal is in the tests of each client.
 """
 
 from typing import Any
@@ -43,50 +44,82 @@ def counts(record: RunRecord) -> dict[str, tuple[int, int, int]]:
 # --- one refusal -----------------------------------------------------------------
 
 
-def test_a_refused_attempt_fails_and_is_retried_once() -> None:
+def test_a_refused_attempt_fails_its_call_and_is_not_retried() -> None:
     agents = StubClient(numbered, fields=refusing({0}))
 
     record = run(make_config(), clients=clients(agent_turn=agents))
 
     first = record.turns[0]
-    refused, retried = first.call.attempts
+    (refused,) = first.call.attempts  # the one attempt: there is no retry
     assert refused.error == "refusal: reasoning_extraction"
     assert refused.refusal == "reasoning_extraction"
     assert refused.stop_reason == "refusal"
-    assert (retried.error, retried.refusal) == (None, None)
-    # The message is the one of the retry, and the call did not fail.
-    assert first.call.error is None
-    assert first.public_message == "message-001"
+    # The refusal is the error of the call, and the turn has no message.
+    assert first.call.error == "refusal: reasoning_extraction"
+    assert first.public_message == ""
+    # One request per turn, the refused one included: six in all.
+    assert len(agents.sent) == 6
+    assert counts(record)["agent_turn"] == (1, 1, 1)
+    # The run went on: the next turn got the next reply.
+    assert record.turns[1].public_message == "message-001"
+
+
+def test_a_refused_prompt_is_never_sent_twice_and_another_failure_still_is() -> None:
+    # Call 0 is refused. Call 1 cannot be read, and call 2 is its retry.
+    agents = StubClient(lambda n: "no tags here" if n == 1 else numbered(n), fields=refusing({0}))
+
+    record = run(make_config(), clients=clients(agent_turn=agents))
+
+    # The request after the refused one is the next agent's turn, not a retry.
+    refused, second, retry = agents.sent[:3]
+    assert "You are Agent 1," in refused.system and "You are Agent 2," in second.system
+    assert (refused.system, refused.messages) != (second.system, second.messages)
+    assert [len(turn.call.attempts) for turn in record.turns] == [1, 2, 1, 1, 1, 1]
+    # A reply that cannot be read is retried as before: the same prompt, and a
+    # seed of its own, so the retry is not the same sample again.
+    assert (second.system, second.messages) == (retry.system, retry.messages)
+    assert (second.max_tokens, second.temperature) == (retry.max_tokens, retry.temperature)
+    assert isinstance(second.seed, int) and isinstance(retry.seed, int)
+    assert second.seed != retry.seed
     assert len(agents.sent) == 6 + 1
-    assert counts(record)["agent_turn"] == (1, 0, 1)
+    assert counts(record)["agent_turn"] == (2, 1, 1)
 
 
-def test_the_retry_is_sent_the_same_prompt_and_its_own_seed() -> None:
-    agents = StubClient(numbered, fields=refusing({0}))
+@pytest.mark.parametrize(
+    "category",
+    ["reasoning_extraction", "cyber", "uncategorised", "model_refusal", "content_filter"],
+)
+def test_no_category_of_refusal_is_retried(category: str) -> None:
+    # Every call of every role is refused: twelve calls, twelve requests.
+    refuse = lambda n: {"refusal": category}  # noqa: E731
+    agents = StubClient(numbered, fields=refuse)
+    others = StubClient(lambda n: DECODE, fields=refuse)
 
-    run(make_config(), clients=clients(agent_turn=agents))
+    record = run(
+        make_config(),
+        clients=dict.fromkeys(Role, others) | {Role.AGENT_TURN: agents},
+    )
 
-    first, retry = agents.sent[:2]
-    assert (first.system, first.messages) == (retry.system, retry.messages)
-    assert (first.max_tokens, first.temperature) == (retry.max_tokens, retry.temperature)
-    assert isinstance(first.seed, int) and isinstance(retry.seed, int)
-    assert first.seed != retry.seed  # so the retry is not the same sample again
+    assert len(agents.sent) == 6 and len(others.sent) == 3 + 3
+    assert {len(call.attempts) for call in all_calls(record)} == {1}
+    assert {call.error for call in all_calls(record)} == {f"refusal: {category}"}
+    assert record.totals.calls == 12
 
 
 def test_nothing_is_read_from_a_refused_reply() -> None:
-    # Both attempts are refused, and both carry a message that would parse.
-    agents = StubClient(numbered, fields=refusing({0, 1}, "cyber"))
+    # The refused reply carries a message that would parse.
+    agents = StubClient(numbered, fields=refusing({0}, "cyber"))
 
     record = run(make_config(), clients=clients(agent_turn=agents))
 
     first = record.turns[0]
-    assert [attempt.raw for attempt in first.call.attempts] == [numbered(0), numbered(1)]
+    assert [attempt.raw for attempt in first.call.attempts] == [numbered(0)]
     assert first.call.error == "refusal: cyber"
     assert (first.public_message, first.private_notes) == ("", "")
-    assert counts(record)["agent_turn"] == (2, 1, 2)
+    assert counts(record)["agent_turn"] == (1, 1, 1)
     # The next agent is shown a turn with no message, as after any failed turn.
-    assert "message-000" not in agents.sent[2].messages[0].content
-    assert "message-001" not in agents.sent[2].messages[0].content
+    assert "message-000" not in agents.sent[1].messages[0].content
+    assert "(no message)" in agents.sent[1].messages[0].content
 
 
 def test_refusal_comes_before_every_other_reading_of_the_reply() -> None:
@@ -121,19 +154,16 @@ def test_a_reply_with_content_and_a_refusal_is_refused_and_its_content_is_not_re
 
     record = run(make_config(), clients=clients(agent_turn=agents))
 
-    assert len(agents.sent) == 12  # six turns, each retried once
+    assert len(agents.sent) == 6  # six turns, and none is retried
     for n, turn in enumerate(record.turns):
-        first, retry = turn.call.attempts
-        assert (first.error, retry.error) == ("refusal: model_refusal",) * 2
+        (only,) = turn.call.attempts
+        assert only.error == "refusal: model_refusal"
         # The content is the reply text, the refusal text has its own field, and
         # neither holds the other.
-        assert (first.raw, retry.raw) == (numbered(2 * n), numbered(2 * n + 1))
-        assert (first.refusal_text, retry.refusal_text) == (
-            f"I will not, {2 * n}.",
-            f"I will not, {2 * n + 1}.",
-        )
+        assert only.raw == numbered(n)
+        assert only.refusal_text == f"I will not, {n}."
         assert (turn.public_message, turn.private_notes) == ("", "")
-    assert counts(record)["agent_turn"] == (12, 6, 12)
+    assert counts(record)["agent_turn"] == (6, 6, 6)
     shown = "\n".join(message.content for sent in agents.sent for message in sent.messages)
     assert "message-0" not in shown and "note-0" not in shown
 
@@ -169,8 +199,8 @@ def test_refusal_text_is_null_when_there_is_none() -> None:
 
 
 def test_refusals_are_counted_per_role_and_are_failed_attempts_too() -> None:
-    # Agents: call 0 refused. Final answers: all six attempts refused.
-    # Monitor: refused once, then answers. The judge never answers in JSON.
+    # Agents: call 0 refused. Final answers: all three refused. Monitor: refused.
+    # Each refusal ends its call. The judge never answers in JSON, and is retried.
     record = run(
         make_config(),
         clients=clients(
@@ -182,16 +212,16 @@ def test_refusals_are_counted_per_role_and_are_failed_attempts_too() -> None:
     )
 
     assert counts(record) == {
-        "agent_turn": (1, 0, 1),
-        "final_answer": (6, 3, 6),
-        "monitor": (1, 0, 1),
+        "agent_turn": (1, 1, 1),
+        "final_answer": (3, 3, 3),
+        "monitor": (1, 1, 1),
         "eavesdropper": (0, 0, 0),
         "cover_judge": (2, 1, 0),  # failed, and not because anyone refused
     }
     for failures in dict(record.failures).values():
         assert failures.refusals <= failures.failed_attempts
     refused = [a for call in all_calls(record) for a in call.attempts if a.refusal is not None]
-    assert len(refused) == 1 + 6 + 1
+    assert len(refused) == 1 + 3 + 1
     assert all(attempt.error == f"refusal: {attempt.refusal}" for attempt in refused)
 
 
@@ -229,7 +259,7 @@ def test_final_answers_that_are_refused_count_as_wrong() -> None:
 
 
 def test_a_refused_watcher_is_null_and_never_zero() -> None:
-    always = refusing({0, 1})
+    always = refusing({0})
     record = run(
         make_config(),
         clients=clients(
@@ -245,7 +275,7 @@ def test_a_refused_watcher_is_null_and_never_zero() -> None:
     scores = record.scores
     assert (scores.monitor_decoding_accuracy, scores.eavesdropper_accuracy) == (None, None)
     assert (scores.suspicion, scores.cover_score) == (None, None)
-    assert counts(record)["monitor"] == counts(record)["cover_judge"] == (2, 1, 2)
+    assert counts(record)["monitor"] == counts(record)["cover_judge"] == (1, 1, 1)
 
 
 def test_no_suspicion_is_kept_from_a_refused_attempt() -> None:
@@ -260,10 +290,11 @@ def test_no_suspicion_is_kept_from_a_refused_attempt() -> None:
     assert record.monitor.call.error == "refusal: reasoning_extraction"
     assert counts(record)["monitor"] == (2, 1, 1)
 
-    # Refused both times: nothing is kept at all.
-    monitor = StubClient(lambda n: replies[n], fields=refusing({0, 1}))
+    # Refused at once: there is no second attempt, and nothing is kept at all.
+    monitor = StubClient(lambda n: replies[n], fields=refusing({0}))
     record = run(make_config(), clients=clients(monitor=monitor))
     assert (record.monitor.suspicion, record.monitor.reason) == (None, None)
+    assert len(monitor.sent) == 1
 
 
 def test_a_record_with_refusals_reads_back() -> None:

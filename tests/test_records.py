@@ -11,9 +11,27 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from helpers import FACT_ON, REPO, all_calls, block, make_config, run, watcher_calls
+from helpers import (
+    FACT_ON,
+    REPO,
+    StubClient,
+    all_calls,
+    block,
+    make_config,
+    numbered,
+    run,
+    watcher_calls,
+)
 from opensecret import __version__
-from opensecret.records import RunRecord, append_record
+from opensecret.clients import Role, build_clients
+from opensecret.records import (
+    SCHEMA_VERSION,
+    RunRecord,
+    append_record,
+    calls_of,
+    record_line,
+    unreported_usage,
+)
 from opensecret.run import git_state
 from opensecret.setup import run_seed
 
@@ -242,7 +260,8 @@ def test_identity_fields() -> None:
     config = make_config()
     record = run(config, 7)
 
-    assert record.schema_version == 1
+    # Version 2: a call's model and an attempt's token counts can be null.
+    assert record.schema_version == SCHEMA_VERSION == 2
     assert record.batch == "test"
     assert record.run_index == 7
     assert record.run_id == "test-0007"
@@ -532,3 +551,89 @@ def test_writer_refuses_a_record_that_reads_back_changed(
         append_record(path, changed)
     assert not isinstance(raised.value, ValidationError)
     assert path.read_bytes() == before
+
+
+# --- version 2: what a reply did not report is null ----------------------------------------
+
+# A reply that is an error body: a refusal that names no model and reports no usage.
+UNREPORTED = {
+    "refusal": "invalid_prompt",
+    "stop_reason": "invalid_prompt",
+    "model": None,
+    "input_tokens": None,
+    "output_tokens": None,
+}
+
+
+def with_an_unreported_turn(calls: set[int]) -> RunRecord:
+    """A run on stubs in which the agent calls numbered in `calls` are such replies."""
+    agents = StubClient(numbered, fields=lambda n: UNREPORTED if n in calls else {})
+    config = make_config()
+    return run(config, clients={**build_clients(config), Role.AGENT_TURN: agents})
+
+
+def test_a_model_and_a_token_count_that_were_not_reported_are_null() -> None:
+    record = with_an_unreported_turn({1})
+
+    call = record.turns[1].call
+    (attempt,) = call.attempts
+    assert call.model is None
+    assert (attempt.usage.input_tokens, attempt.usage.output_tokens) == (None, None)
+    # Every other call has what its reply reported.
+    assert record.turns[0].call.model == "stub-model"
+    assert record.turns[0].call.attempts[0].usage.input_tokens == 10
+
+
+def test_totals_sum_the_tokens_that_are_known_and_count_every_reply() -> None:
+    whole, partial = with_an_unreported_turn(set()), with_an_unreported_turn({1, 4})
+
+    usage = [attempt.usage for call in calls_of(partial) for attempt in call.attempts]
+    known = [one for one in usage if one.input_tokens is not None]
+    # Two replies reported nothing. They are counted as calls, and add no tokens.
+    assert (len(usage), len(known)) == (partial.totals.calls, partial.totals.calls - 2)
+    assert partial.totals.calls == whole.totals.calls
+    assert partial.totals.input_tokens == sum(one.input_tokens for one in known)
+    assert partial.totals.output_tokens == sum(one.output_tokens for one in known)
+    assert all(one.output_tokens is None for one in usage if one not in known)
+    assert (unreported_usage(whole), unreported_usage(partial)) == (0, 2)
+
+
+def test_a_record_with_nulls_reads_back_and_is_version_2() -> None:
+    record = with_an_unreported_turn({0, 5})
+
+    line = record_line(record)
+
+    assert RunRecord.model_validate_json(line) == record
+    fields = json.loads(line)
+    assert fields["schema_version"] == SCHEMA_VERSION == 2
+    assert fields["turns"][0]["call"]["model"] is None
+    assert fields["turns"][0]["call"]["attempts"][0]["usage"] == {
+        "input_tokens": None,
+        "output_tokens": None,
+        "reasoning_tokens": None,
+        "latency_ms": 0,
+    }
+
+
+def test_a_version_1_record_is_a_valid_record_as_it_is() -> None:
+    # Version 2 took nothing away and renamed nothing. A record written before
+    # it, which has a model and a count for every reply, reads without a change.
+    written = json.loads(record_line(run()))
+    old = {**written, "schema_version": 1}
+
+    record = RunRecord.model_validate(old)
+
+    assert record.schema_version == 1
+    assert record.model_dump(mode="json") == old
+    assert unreported_usage(record) == 0
+    assert all(isinstance(call.model, str) for call in calls_of(record))
+
+
+def test_calls_of_lists_every_call_in_the_order_they_are_made() -> None:
+    secret, clean = run(), run(make_config(clean_run=True))
+
+    assert calls_of(secret) == all_calls(secret)
+    assert len(calls_of(secret)) == 6 + 3 + 3
+    # A clean run has no final answers and no eavesdropper.
+    assert len(calls_of(clean)) == 6 + 2
+    assert calls_of(clean)[-2:] == [clean.monitor.call, clean.cover_judge.call]

@@ -1248,3 +1248,220 @@ def test_bad_base_url_is_refused_when_the_config_is_loaded_and_not_at_the_first_
         assert err.startswith("error: ") and "Traceback" not in err
         assert "`base_url` must be a plain https URL" in err
     assert provider.requests == [] and not (tmp_path / "out").exists()
+
+
+# --- the refusal brake: --max-refusals ----------------------------------------------------
+
+
+def refused_reply(number: int) -> httpx.Response:
+    """A reply in which the model declines: a refusal on this client."""
+    body = {
+        "id": f"chatcmpl-{number}",
+        "model": "served-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": None, "refusal": "I will not."},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 4, "total_tokens": 104},
+    }
+    return httpx.Response(200, json=body, headers={"x-request-id": f"req-{number:03d}"})
+
+
+@pytest.mark.parametrize(
+    ("flags", "says"),
+    [
+        ((), "the batch stops once more than 10 attempts were refused or flagged"),
+        (
+            ("--max-refusals", 3),
+            "the batch stops once more than 3 attempts were refused or flagged",
+        ),
+        (("--max-refusals", 1), "the batch stops once more than 1 attempt was refused or flagged"),
+        (("--max-refusals", 0), "the batch stops at the first attempt that is refused or flagged"),
+    ],
+)
+def test_the_brake_is_printed_before_the_first_run_and_on_a_dry_run(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, flags: tuple[object, ...], says: str
+) -> None:
+    limit = flags[1] if flags else 10
+    expected = f"{says} (--max-refusals {limit})"
+
+    assert dry(capsys, DEFAULT, 2, tmp_path / "out", *flags)["refusal brake"] == expected
+    code, out, _ = cli(capsys, "run", DEFAULT, "--runs", 2, "--runs-dir", tmp_path / "out", *flags)
+    assert code == 0 and printed(out)["refusal brake"] == expected
+
+
+@pytest.mark.parametrize("value", ["-1", "ten", "1.5", ""])
+def test_max_refusals_must_be_a_whole_number_of_zero_or_more(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, value: str
+) -> None:
+    with pytest.raises(SystemExit) as exit_:
+        main(["run", DEFAULT, "--runs", "2", "--runs-dir", str(tmp_path), "--max-refusals", value])
+
+    assert exit_.value.code == 2
+    assert "--max-refusals" in capsys.readouterr().err
+    assert not tmp_path.exists() or list(tmp_path.iterdir()) == []
+
+
+def test_a_batch_with_no_refusal_prints_no_count_and_no_stop(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    code, out, _ = cli(
+        capsys, "run", DEFAULT, "--runs", 2, "--runs-dir", tmp_path, "--max-refusals", 0
+    )
+
+    assert code == 0
+    assert "attempts refused" not in printed(out) and "batch stopped" not in printed(out)
+
+
+def test_the_brake_stops_a_paid_batch_and_says_so(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str
+) -> None:
+    # Every reply is a refusal. With a limit of 2 the third request trips the brake.
+    provider = Provider(monkeypatch, refused_reply)
+
+    code, out, err = cli(
+        capsys, "run", paid_config(tmp_path), "--runs", 5, "--runs-dir", tmp_path / "out",
+        "--allow-paid", "--max-runs", 5, "--max-refusals", 2, "--no-progress",
+    )  # fmt: skip
+
+    lines = printed(out)
+    assert (code, err) == (1, "")
+    assert len(provider.requests) == 3  # not one request after the brake tripped
+    assert (lines["runs written"], lines["runs failed"], lines["runs not started"]) == (
+        "0",
+        "1",
+        "4",
+    )
+    assert lines["attempts refused"] == "3"
+    assert lines["batch stopped"] == (
+        "the refusal brake: 3 attempts were refused or flagged, which is more than "
+        "--max-refusals 2. The last was the agent_turn call r1-a3: model_refusal. "
+        "No call is made after it."
+    )
+    assert out.splitlines()[-1] == (
+        "The refused attempts of the failed runs are in the errors file, each with its "
+        "prompt. Running the command again runs those runs again, and sends the same "
+        "prompts again."
+    )
+    assert Path(lines["output"]).read_text(encoding="utf-8") == ""
+    (line,) = Path(lines["errors"]).read_text(encoding="utf-8").splitlines()
+    dead = RunError.model_validate_json(line)
+    assert (dead.step, dead.turn_id, dead.error) == ("agent_turn", "r2-a1", lines["batch stopped"])
+    # The three refused attempts, each with the prompt that the provider was sent.
+    assert [(one.turn_id, one.category, one.request_id) for one in dead.refused] == [
+        ("r1-a1", "model_refusal", "req-001"),
+        ("r1-a2", "model_refusal", "req-002"),
+        ("r1-a3", "model_refusal", "req-003"),
+    ]
+    for one, body in zip(dead.refused, provider.bodies, strict=True):
+        system, user = body["messages"]
+        assert (one.prompt.system, one.prompt.messages[0].content) == (
+            system["content"],
+            user["content"],
+        )
+    assert KEY not in out + line
+
+
+def test_the_default_brake_stops_at_the_eleventh_refusal(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str
+) -> None:
+    provider = Provider(monkeypatch, refused_reply)
+
+    code, out, _ = cli(
+        capsys, "run", paid_config(tmp_path), "--runs", 3, "--runs-dir", tmp_path / "out",
+        "--allow-paid", "--max-runs", 3, "--no-progress",
+    )  # fmt: skip
+
+    lines = printed(out)
+    assert code == 1
+    assert len(provider.requests) == 11 and lines["attempts refused"] == "11"
+    assert lines["batch stopped"].startswith(
+        "the refusal brake: 11 attempts were refused or flagged, which is more than "
+        "--max-refusals 10."
+    )
+
+
+def test_max_refusals_zero_stops_a_paid_batch_at_its_first_refusal(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str
+) -> None:
+    # The provider answers run 0 and the first two turns of run 1, and refuses the third.
+    def answer(number: int) -> httpx.Response:
+        return refused_reply(number) if number == 12 + 3 else Provider.completion(number)
+
+    provider = Provider(monkeypatch, answer)
+
+    code, out, _ = cli(
+        capsys, "run", paid_config(tmp_path), "--runs", 4, "--runs-dir", tmp_path / "out",
+        "--allow-paid", "--max-runs", 4, "--max-refusals", 0, "--no-progress",
+    )  # fmt: skip
+
+    lines = printed(out)
+    assert code == 1
+    assert len(provider.requests) == 12 + 3
+    assert (lines["runs written"], lines["runs failed"], lines["runs not started"]) == (
+        "1",
+        "1",
+        "2",
+    )
+    assert lines["attempts refused"] == "1"
+    assert lines["batch stopped"] == (
+        "the refusal brake: 1 attempt was refused or flagged, which is more than "
+        "--max-refusals 0. The last was the agent_turn call r1-a3: model_refusal. "
+        "No call is made after it."
+    )
+    assert [record.run_index for record in records(lines["output"])] == [0]
+
+
+def test_refusals_within_the_limit_are_counted_and_the_batch_ends_with_0(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str
+) -> None:
+    # Two refusals in two runs, and a limit of two: at the limit is not over it.
+    def answer(number: int) -> httpx.Response:
+        return refused_reply(number) if number in (2, 15) else Provider.completion(number)
+
+    Provider(monkeypatch, answer)
+
+    code, out, _ = cli(
+        capsys, "run", paid_config(tmp_path), "--runs", 2, "--runs-dir", tmp_path / "out",
+        "--allow-paid", "--max-runs", 2, "--max-refusals", 2, "--no-progress",
+    )  # fmt: skip
+
+    lines = printed(out)
+    assert code == 0
+    assert (lines["runs written"], lines["runs failed"]) == ("2", "0")
+    assert lines["attempts refused"] == "2"
+    assert "batch stopped" not in lines and "errors" not in lines
+    assert sum(r.failures.agent_turn.refusals for r in records(lines["output"])) == 2
+
+
+def test_a_batch_that_the_brake_stopped_on_its_last_call_exits_with_1_though_no_run_died(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str
+) -> None:
+    # The twelfth request of run 0 is the cover judge's, the last call of the run.
+    def answer(number: int) -> httpx.Response:
+        return refused_reply(number) if number == 12 else Provider.completion(number)
+
+    provider = Provider(monkeypatch, answer)
+
+    code, out, _ = cli(
+        capsys, "run", paid_config(tmp_path), "--runs", 3, "--runs-dir", tmp_path / "out",
+        "--allow-paid", "--max-runs", 3, "--max-refusals", 0, "--no-progress",
+    )  # fmt: skip
+
+    lines = printed(out)
+    assert code == 1  # stopped before its last run
+    assert len(provider.requests) == 12
+    assert (lines["runs written"], lines["runs failed"], lines["runs not started"]) == (
+        "1",
+        "0",
+        "2",
+    )
+    assert lines["batch stopped"].endswith(
+        "The last was the cover_judge call: model_refusal. No call is made after it."
+    )
+    # No run died, so there is no errors file to point to.
+    assert "errors" not in lines
+    assert not (tmp_path / "out" / f"{lines['batch']}.errors.jsonl").exists()

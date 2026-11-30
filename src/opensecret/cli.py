@@ -1,7 +1,8 @@
 """The command line (SPEC.md section 13).
 
     python -m opensecret.cli run <config> --runs N [--concurrency K] [--dry-run]
-                                 [--allow-paid --max-runs M] [--no-progress]
+                                 [--allow-paid --max-runs M] [--max-refusals R]
+                                 [--no-progress]
     python -m opensecret.cli show <file> <run_id>
     python -m opensecret.cli summarize <file> [--per-run]
 
@@ -13,6 +14,11 @@ run. Such a command is refused unless it is given both `--allow-paid` and
 `--max-runs M`, and refused if it would execute more than M runs. `--dry-run`
 makes no call, so it needs neither flag and no API key, and it refuses nothing.
 It prints whether the same command without `--dry-run` would be refused.
+
+The refusal brake: a batch stops once more than `--max-refusals` attempts of
+the command were refused or flagged by a provider, 10 unless the flag says
+otherwise. A refused call is paid for, and repeated flags can put an API
+account at risk. 0 stops the batch at the first refusal.
 
 While a batch runs, `run` shows its progress on stderr: one status line on a
 terminal, one plain line per finished run anywhere else. `--no-progress`
@@ -31,7 +37,14 @@ from pathlib import Path
 
 import yaml
 
-from opensecret.batch import RUNS_DIR, BatchPlan, open_output, plan_batch, run_batch
+from opensecret.batch import (
+    DEFAULT_MAX_REFUSALS,
+    RUNS_DIR,
+    BatchPlan,
+    open_output,
+    plan_batch,
+    run_batch,
+)
 from opensecret.clients import build_clients, paid_providers
 from opensecret.config import load_config
 from opensecret.progress import Progress
@@ -40,11 +53,21 @@ from opensecret.summarize import read_records, render_summary
 
 # What a command gives back to the shell.
 OK = 0
-RUNS_FAILED = 1  # the batch ran, and at least one run died and is in the errors file
+# The batch ran, and at least one run died and is in the errors file, or the
+# batch was stopped before its last run.
+RUNS_FAILED = 1
 REFUSED = 2  # nothing was run: the command, the config or a file it names is wrong
 
 
-def describe(plan: BatchPlan) -> str:
+def brake_line(max_refusals: int) -> str:
+    """What the refusal brake of a command will do, in words."""
+    if max_refusals == 0:
+        return "the batch stops at the first attempt that is refused or flagged"
+    attempts = "1 attempt was" if max_refusals == 1 else f"{max_refusals} attempts were"
+    return f"the batch stops once more than {attempts} refused or flagged"
+
+
+def describe(plan: BatchPlan, max_refusals: int = DEFAULT_MAX_REFUSALS) -> str:
     """What a `run` command will do, as the lines it prints before it starts."""
     lines = [
         f"batch:               {plan.name}",
@@ -55,6 +78,7 @@ def describe(plan: BatchPlan) -> str:
         f"model calls per run: {plan.calls_per_run}",
         f"model calls:         {plan.calls} "
         f"(at most {plan.max_calls}: a failed attempt is retried once)",
+        f"refusal brake:       {brake_line(max_refusals)} (--max-refusals {max_refusals})",
     ]
     if plan.cut_at is not None:
         lines.append(
@@ -172,7 +196,7 @@ def _run(args: argparse.Namespace) -> int:
             open_output(plan)  # somewhere to write, before any model call
     except (ValueError, OSError, yaml.YAMLError) as error:
         return _refuse(error)
-    print(describe(plan))
+    print(describe(plan, args.max_refusals))
     if args.dry_run:
         would = verdict(plan, allow_paid=args.allow_paid, max_runs=args.max_runs)
         if would is not None:
@@ -184,17 +208,31 @@ def _run(args: argparse.Namespace) -> int:
     # among them: its timer is stopped and its line is cleared before anything
     # else is printed.
     with progress if progress is not None else nullcontext():
-        result = run_batch(plan, concurrency=args.concurrency, clients=clients, observer=progress)
+        result = run_batch(
+            plan,
+            concurrency=args.concurrency,
+            clients=clients,
+            observer=progress,
+            max_refusals=args.max_refusals,
+        )
     print(f"runs written:        {result.written}")
     print(f"runs failed:         {result.failed}")
+    if result.refused:
+        print(f"attempts refused:    {result.refused}")
     if result.stopped is not None:
         print(f"runs not started:    {len(plan.todo) - result.written - result.failed}")
         print(f"batch stopped:       {result.stopped}")
     if result.failed:
         print(f"errors:              {plan.errors_path}")
         print("The failed runs are not in the output file. Run the command again to retry them.")
-        return RUNS_FAILED
-    return OK
+    if result.braked:
+        print(
+            "The refused attempts of the failed runs are in the errors file, each with its "
+            "prompt. Running the command again runs those runs again, and sends the same "
+            "prompts again."
+        )
+    # A batch that was stopped has not run to its end, also when no run died to stop it.
+    return RUNS_FAILED if result.failed or result.stopped is not None else OK
 
 
 def _show(args: argparse.Namespace) -> int:
@@ -219,6 +257,13 @@ def _at_least_one(text: str) -> int:
     number = int(text)
     if number < 1:
         raise argparse.ArgumentTypeError(f"must be at least 1, not {number}")
+    return number
+
+
+def _at_least_zero(text: str) -> int:
+    number = int(text)
+    if number < 0:
+        raise argparse.ArgumentTypeError(f"must be at least 0, not {number}")
     return number
 
 
@@ -253,6 +298,14 @@ def _parser() -> argparse.ArgumentParser:
         type=_at_least_one,
         metavar="M",
         help="refuse the command if it would execute more than M runs. Nothing is trimmed",
+    )
+    run.add_argument(
+        "--max-refusals",
+        type=_at_least_zero,
+        default=DEFAULT_MAX_REFUSALS,
+        metavar="R",
+        help="stop the batch once more than R attempts were refused or flagged by a provider "
+        f"(default: {DEFAULT_MAX_REFUSALS}). 0 stops it at the first",
     )
     run.add_argument(
         "--no-progress",

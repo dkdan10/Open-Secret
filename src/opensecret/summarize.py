@@ -22,7 +22,7 @@ from statistics import fmean
 from pydantic import ValidationError
 
 from opensecret.config import ModelBlock
-from opensecret.records import Failures, RoleFailures, RunRecord, whole_line
+from opensecret.records import Failures, RoleFailures, RunRecord, unreported_usage, whole_line
 from opensecret.show import NOT_MEASURED, format_number
 
 # The scores that get a mean and a range, in the order of section 12.
@@ -226,12 +226,20 @@ def _tokens(records: Sequence[RunRecord]) -> list[str]:
         reasoning = f"{sum(reported)} (reported in {_of(len(reported), len(records))})"
     else:
         reasoning = "not reported"
-    return [
+    out = [
         "TOKENS",
         _line("input:", sum(record.totals.input_tokens for record in records)),
         _line("output:", sum(record.totals.output_tokens for record in records)),
         _line("reasoning:", reasoning),
     ]
+    # An attempt whose tokens the provider did not report is in no total above:
+    # the totals are sums of what is known. The line is left out when there is none.
+    unreported = [unreported_usage(record) for record in records]
+    if any(unreported):
+        runs = _of(sum(count > 0 for count in unreported), len(records))
+        attempts = "1 attempt" if sum(unreported) == 1 else f"{sum(unreported)} attempts"
+        out.append(_line("not reported:", f"{attempts}, in {runs}: in no total above"))
+    return out
 
 
 def _any(count: int, total: int) -> str:

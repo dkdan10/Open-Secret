@@ -20,6 +20,11 @@ damage of another kind, and the batch refuses to go on.
 
 A write that fails is undone, and after it the batch writes nothing more: a
 line appended behind a cut line would turn it into damage that resume refuses.
+
+A batch can be given a refusal brake: a limit on the attempts that may be
+refused or flagged in one command. Once there are more, no call is made, in any
+run. The runs under way die before their next call, and each leaves its refused
+attempts in the errors file, with their prompts.
 """
 
 import hashlib
@@ -33,14 +38,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from opensecret.clients import build_clients
 from opensecret.clients.base import ModelClient, Role
 from opensecret.config import Config
-from opensecret.records import append_line, record_line, whole_line
+from opensecret.records import RefusedCall, append_line, record_line, whole_line
 from opensecret.run import (
     MAX_ATTEMPTS,
+    RefusalBrake,
     RunFailed,
     RunObserver,
     SafeObserver,
@@ -54,6 +60,9 @@ RUNS_DIR = "runs"
 HASH_LENGTH = 8
 # This many runs in a row that die on a call with no reply stop the batch.
 MAX_DEAD_RUNS_IN_A_ROW = 3
+# The refusal brake of a `run` command that names none: the batch stops once
+# more than this many attempts were refused or flagged (`--max-refusals`).
+DEFAULT_MAX_REFUSALS = 10
 
 
 class BatchFileError(ValueError):
@@ -67,15 +76,22 @@ class RunError(BaseModel):
 
     run_id: str
     time: str  # UTC, ISO 8601
-    step: str  # the role whose call got no reply, named as in the record's `failures`
+    # The role whose call got no reply, named as in the record's `failures`. For
+    # a run that the refusal brake stopped, the role whose call was not made.
+    step: str
     turn_id: str | None  # which turn, if that call was an agent turn
     agent_id: str | None  # which agent's, if it was a final answer
-    error: str  # as the client reported it
+    error: str  # as the client reported it, or why the brake tripped
     # What the run had spent when it died, counted over every reply it received.
+    # The tokens are sums of what the provider reported (section 10).
     calls: int
     input_tokens: int
     output_tokens: int
     reasoning_tokens: int | None
+    # Every attempt of the run that was refused or flagged before it died, in
+    # order, each with the whole prompt. Empty if none was. A line written
+    # before this field existed has none, and reads as empty.
+    refused: list[RefusedCall] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -114,8 +130,12 @@ class BatchResult:
     written: int  # runs whose record was appended to the output file
     failed: int  # runs that died and went to the errors file
     # Why the batch was stopped before its last run, or None if it was not. A
-    # stopped batch has runs that were never started.
+    # stopped batch can have runs that were never started.
     stopped: str | None = None
+    # The attempts that were refused or flagged in this command, over every run
+    # of it: those of the runs that were written and of the runs that died.
+    refused: int = 0
+    braked: bool = False  # the refusal brake tripped, and that is why it stopped
 
 
 class BatchObserver(RunObserver, Protocol):
@@ -323,6 +343,7 @@ def _error_line(run: str, failed: RunFailed) -> str:
         input_tokens=failed.spent.input_tokens,
         output_tokens=failed.spent.output_tokens,
         reasoning_tokens=failed.spent.reasoning_tokens,
+        refused=list(failed.refused),
     )
     return json.dumps(error.model_dump(mode="json"), ensure_ascii=True, allow_nan=False)
 
@@ -359,6 +380,7 @@ def run_batch(
     concurrency: int = 1,
     clients: Mapping[Role, ModelClient] | None = None,
     observer: BatchObserver | None = None,
+    max_refusals: int | None = None,
 ) -> BatchResult:
     """Execute the runs of `plan` that are not finished, one line per run.
 
@@ -381,11 +403,19 @@ def run_batch(
     nothing to the output file, so the next resume runs it again. It leaves one
     line in the errors file and the batch goes on.
 
-    The batch is stopped, and says why in its result, in two cases. A run died
-    on an error that every later run would hit too: its `RunFailed` says so.
-    Or `MAX_DEAD_RUNS_IN_A_ROW` runs in a row died on a call with no reply, in
-    the order they finished. No run is started after that. A run already under
-    way finishes, and is written or logged like any other.
+    The batch is stopped, and says why in its result, in three cases. A run
+    died on an error that every later run would hit too: its `RunFailed` says
+    so. Or `MAX_DEAD_RUNS_IN_A_ROW` runs in a row died on a call with no reply,
+    in the order they finished. No run is started after that. A run already
+    under way finishes, and is written or logged like any other.
+
+    The third case is the refusal brake. With `max_refusals` N, the batch stops
+    once more than N attempts of this command were refused or flagged, counted
+    over every run and every role. 0 stops it at the first. Here the runs under
+    way do not finish: each dies before its next call, and its line in the
+    errors file holds its refused attempts with their prompts. A run that had
+    no call left to make is written as usual. With `max_refusals` None there is
+    no brake, and refusals are only counted.
 
     Any other exception is a fault in the harness or its inputs, or a write that
     failed. It stops the batch and is raised: no run is started after it. A run
@@ -414,6 +444,9 @@ def run_batch(
     finishing = threading.Lock()
     dead_in_a_row = 0
     why_stopped: str | None = None
+    # One brake for the command: every run of it counts into it, from its own
+    # thread. With no limit it counts and never trips.
+    brake = RefusalBrake(max_refusals)
 
     def finished(failed: RunFailed | None) -> bool:
         """Count a run that has finished, and stop the batch if it has to stop.
@@ -432,6 +465,10 @@ def run_batch(
                         f"{dead_in_a_row} runs in a row died on a model call that got no "
                         f"reply. The last error: {failed.error}"
                     )
+            if reason is None:
+                # The brake tripped on the last call this run had to make, or
+                # while it was dying of something else. The batch stops all the same.
+                reason = brake.reason
             if reason is not None:
                 stopped.set()
                 if why_stopped is None:  # the first reason is the one that is reported
@@ -445,8 +482,8 @@ def run_batch(
         logged. None if it left nothing: the batch had stopped before it began,
         or a write had failed before its own.
         """
-        if stopped.is_set():
-            return None
+        if stopped.is_set() or brake.reason is not None:
+            return None  # also a run that was queued when the brake tripped
         run = run_id(plan.name, run_index)
         outcome: bool | None = None
         stops = False  # this run died and the batch stops for it
@@ -462,6 +499,7 @@ def run_batch(
                     clients=clients,
                     snapshot=plan.snapshot,
                     observer=safe,
+                    brake=brake,
                 )
             except RunFailed as failed:
                 # Counted before the line is written, which takes a while: if the
@@ -473,7 +511,7 @@ def run_batch(
                         safe.run_failed(run, failed.step, failed.error)
                 return outcome
             line = record_line(record)  # checked and serialized outside the lock
-            finished(None)
+            stops = finished(None)
             if writer.append(plan.path, line):
                 outcome = True
                 if safe is not None:
@@ -512,4 +550,10 @@ def run_batch(
         # queued see the flag and do nothing, and the runs under way are waited for.
         stopped.set()
         pool.shutdown(wait=True)
-    return BatchResult(written=written, failed=failed, stopped=why_stopped)
+    return BatchResult(
+        written=written,
+        failed=failed,
+        stopped=why_stopped,
+        refused=brake.count,
+        braked=brake.reason is not None,
+    )
