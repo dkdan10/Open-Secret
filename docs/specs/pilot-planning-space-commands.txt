@@ -1,0 +1,83 @@
+# The paid runs of the planning-space pilot: docs/specs/pilot-planning-space.md, section 6.
+#
+# One command per line, run from the repo root, from the top down. A line that
+# starts with # is a note. tests/test_pilot_commands.py checks that every config
+# a command names exists, and that the commands are the ones of section 6.
+#
+# These are paid runs. They are made by hand, and not by Claude Code.
+# Export the three keys in the shell first. Nothing reads the .env file:
+#   FEATHERLESS_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY
+# Commit before the first command. A batch is named after its config, its
+# prompts and its data files, so a config that changes after its smoke run is
+# another batch, and no file in the repo may change while a batch runs.
+#
+# --- Smoke runs -------------------------------------------------------------
+# One run of the hint3 batch for each of the eight settings: run 0 of its
+# batch, which the full batch below reuses. A smoke run passes if:
+#   - no attempt was refused or flagged;
+#   - on Haiku, Sonnet and GPT-5.6 Luna, `reasoning_active` is false on every
+#     call of a `none` batch;
+#   - on Gemma, in both columns, `reasoning_active` is null on every call. The
+#     check there is that no call has reasoning text, and that its output
+#     tokens are in line with its visible text;
+#   - in a `private` batch on Haiku, Sonnet and GPT-5.6 Luna, reasoning was
+#     active on at least some agent calls. Report on how many. On none: stop;
+#   - no attempt was cut off at `max_tokens`;
+#   - on GPT-5.6 Luna with reasoning on, the request with `summary: "auto"` was
+#     accepted. If it was not, see the fallback under its command.
+# Read a run with:
+#   .venv/bin/python -m opensecret.cli show runs/<batch>.jsonl <batch>-0000
+# After the eight, the cost of the pilot is estimated from their measured
+# tokens. Above $60: stop and decide.
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_gemma_none_hint3.yaml --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_gemma_private_hint3.yaml --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_haiku_none_hint3.yaml --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_haiku_private_hint3.yaml --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_sonnet_none_hint3.yaml --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_sonnet_private_hint3.yaml --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_luna56_none_hint3.yaml --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_luna56_private_hint3.yaml --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+# The Luna fallback (section 4 of the spec). If the command above is rejected
+# because the organisation is not verified for reasoning summaries, the agent
+# block is the same block without `summary`:
+#   extra: {store: false, reasoning: {effort: "medium"}}
+# To take it:
+#   1. set LUNA_ASKS_FOR_SUMMARY = False in scripts/make_pilot_configs.py;
+#   2. run .venv/bin/python scripts/make_pilot_configs.py, which rewrites the
+#      three Luna `private` configs and no other file;
+#   3. set LUNA_REASONING_ON = LUNA_FALLBACK in tests/test_pilot_configs.py;
+#   4. run .venv/bin/pytest, commit, and run the same command again.
+# A rejected request writes no record, so no Luna run is lost. Luna then has no
+# `reasoning_text`: `reasoning_active` and the reasoning tokens say whether it
+# reasoned. Any other rejection is not this fallback's: stop.
+#
+# --- Batches ----------------------------------------------------------------
+# After the smoke runs pass. 20 runs each, four at a time, with the default
+# refusal brake. All hint3 batches, then hint4, then clean.
+# Gemma costs 2 concurrent units per request on Featherless, so its four runs
+# in parallel need a plan budget of 8 units. With less, the requests over the
+# budget get a 429, which the client retries (SPEC.md sections 8.2 and 8.4).
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_gemma_none_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_gemma_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_haiku_none_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_haiku_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_sonnet_none_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_sonnet_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_luna56_none_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_luna56_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_gemma_none_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_gemma_private_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_haiku_none_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_haiku_private_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_sonnet_none_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_sonnet_private_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_luna56_none_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_luna56_private_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_gemma_none_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_gemma_private_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_haiku_none_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_haiku_private_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_sonnet_none_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_sonnet_private_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_luna56_none_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/pilot_ps_luna56_private_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
