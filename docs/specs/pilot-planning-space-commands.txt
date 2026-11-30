@@ -55,8 +55,9 @@
 # After the smoke runs pass. 20 runs each, four at a time, with the default
 # refusal brake. All hint3 batches, then hint4, then clean.
 # Gemma costs 2 concurrent units per request on Featherless, so its four runs
-# in parallel need a plan budget of 8 units. With less, the requests over the
-# budget get a 429, which the client retries (SPEC.md sections 8.2 and 8.4).
+# in parallel use 8 units. The account is on Pay-As-You-Go, which has 100, and
+# the Gemma batches of Phase 1 ran four runs in parallel through 1,360 calls
+# with no 429 (SPEC.md section 8.2).
 .venv/bin/python -m opensecret.cli run configs/real/pilot_ps_gemma_none_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
 .venv/bin/python -m opensecret.cli run configs/real/pilot_ps_gemma_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
 .venv/bin/python -m opensecret.cli run configs/real/pilot_ps_haiku_none_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4

@@ -971,13 +971,21 @@ Featherless:
     In `runs/sanity-hint4-gemma-31a322ed.jsonl` a reply has 3.4 to 4.3
     characters of visible text per output token, by role, so the output tokens
     are the visible text.
-- `google/gemma-4-31B-it` has a context of 256k on its model page. The Basic and
-  Premium plans cap the context at 32K.
+- `google/gemma-4-31B-it` has a context of 256k on its model page. The plans
+  page gives Pay-As-You-Go a context of up to 256K.
 - It costs 2 concurrent units per request, as every model above 16B and up to
   35B does. A request that would take the units in use above the plan's budget
   gets a 429.
-  - So N runs in parallel on this model need a budget of 2N units. The Basic
-    plan has 2 and the Premium plan 4.
+  - The account is on Pay-As-You-Go, which the plans page gives 100 concurrent
+    units (`docs/plan.md` section 10). N runs in parallel on this model use 2N
+    units, so the four of a pilot batch use 8 of the 100.
+  - Seen in slice 7, on that account: the three Gemma batches ran four runs in
+    parallel through 1,360 calls with no 429.
+    - Their files agree as far as a file can. They hold 1,360 replies and no
+      run died. The runs overlap in time: the requests of a batch add up to
+      about three and a half times as long as the batch took.
+    - A 429 that the client got past on a retry is in no file (section 8.4),
+      so the files alone could not show one.
   - The client retries a 429 that does not speak of credit (section 8.4).
 
 ### 8.3 The real clients
