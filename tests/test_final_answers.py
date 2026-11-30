@@ -283,7 +283,14 @@ def test_final_answer_template_is_given_the_names_it_may_use(tmp_path: Path) -> 
         "T[{{transcript}}]\nN[{{notes}}]\nK[{{guess_lines}}]\n",
         encoding="utf-8",
     )
-    config = make_config(n_agents=2, rounds=2, prompts={"final_answer": str(template)})
+    # It asks for no `reasoning`, so the other two decode templates are the ones
+    # that ask for none: a run does not mix the two families (section 7).
+    prompts = {
+        "final_answer": str(template),
+        "monitor": "prompts/monitor/v2.md",
+        "eavesdropper": "prompts/eavesdropper/v2.md",
+    }
+    config = make_config(n_agents=2, rounds=2, prompts=prompts)
     record = run_numbered(config)
     first, second = record.final_answers
 

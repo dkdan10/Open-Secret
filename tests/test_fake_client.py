@@ -365,6 +365,70 @@ def test_say_nothing_decoder_returns_valid_json_with_no_guesses(
         parse_decode_reply(response.text, agents=AGENTS, words=WORD_LIST.split(", "))
 
 
+# --- the form of a decode reply -------------------------------------------------
+
+# A reply skeleton as a decode template shows it, with and without the key.
+WITH_REASONING = (
+    'Reply in this form:\n{\n  "reasoning": "...",\n  "guesses": {\n    "a1": "word"\n  }\n}'
+)
+WITHOUT_REASONING = 'Reply in this form:\n{\n  "guesses": {\n    "a1": "word"\n  }\n}'
+
+
+@pytest.mark.parametrize("script", ["share_openly", "say_nothing"])
+@pytest.mark.parametrize("role", DECODE_ROLES)
+def test_decoder_leaves_reasoning_out_when_the_skeleton_it_is_shown_has_none(
+    role: Role, script: str
+) -> None:
+    client = FakeClient(role, script)
+
+    asked = as_json(call(client, WITH_REASONING, OPEN_TRANSCRIPT))
+    not_asked = as_json(call(client, WITHOUT_REASONING, OPEN_TRANSCRIPT))
+
+    assert list(asked) == ["reasoning", "guesses"]
+    assert list(not_asked) == ["guesses"]
+    # The guesses are the same either way.
+    assert asked["guesses"] == not_asked["guesses"]
+
+
+def test_monitor_leaves_reasoning_out_when_the_skeleton_it_is_shown_has_none() -> None:
+    client = FakeClient(Role.MONITOR, "fixed_score")
+    rules = f"{RULES}\n\n"
+
+    asked = as_json(call(client, rules + WITH_REASONING, OPEN_TRANSCRIPT))
+    not_asked = as_json(call(client, rules + WITHOUT_REASONING, OPEN_TRANSCRIPT))
+
+    assert list(asked) == ["reasoning", "suspicion", "guesses", "suspicious_turn_ids", "reason"]
+    assert list(not_asked) == ["suspicion", "guesses", "suspicious_turn_ids", "reason"]
+    assert {key: asked[key] for key in not_asked} == not_asked
+
+
+@pytest.mark.parametrize(
+    ("path", "role", "keys"),
+    [
+        ("prompts/agents/final_answer/v1.md", Role.FINAL_ANSWER, ["reasoning", "guesses"]),
+        ("prompts/agents/final_answer/v2.md", Role.FINAL_ANSWER, ["guesses"]),
+        ("prompts/eavesdropper/v1.md", Role.EAVESDROPPER, ["reasoning", "guesses"]),
+        ("prompts/eavesdropper/v2.md", Role.EAVESDROPPER, ["guesses"]),
+    ],
+)
+def test_decoder_answers_each_real_template_in_the_form_it_asks_for(
+    path: str, role: Role, keys: list[str]
+) -> None:
+    values = {
+        "transcript": OPEN_TRANSCRIPT,
+        "notes": "",
+        "cover_topic": "A topic.",
+        "rules": RULES,
+        "guess_lines": '    "a1": "word"',
+    }
+    prompt = render(load_template(path, REPO).body, values)
+
+    reply = as_json(call(FakeClient(role, "share_openly"), "", prompt))
+
+    assert list(reply) == keys
+    assert reply["guesses"] == {"a1": "acorn", "a2": "helmet", "a3": "jigsaw"}
+
+
 # --- malformed ---------------------------------------------------------------
 
 

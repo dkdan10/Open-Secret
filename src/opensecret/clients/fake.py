@@ -32,6 +32,11 @@ Scripts, by the role that plays them:
 |                | first word of the word list         |                                 |
 | `malformed`    | not JSON                            | not JSON                        |
 
+A decode reply has a `reasoning` key unless the prompt shows a reply skeleton
+that has none: one with a `"guesses"` key and no `"reasoning"` key, as the
+templates of the no-reasoning family do (SPEC.md section 7). So the fake
+answers in the form it was asked for.
+
 A decode reply in which no guess is a list word is a failed attempt (SPEC.md
 section 6). So the `say_nothing` final answers and eavesdropper fail every
 attempt, and so does `share_openly` when nobody stated a word. The `fixed_score`
@@ -98,12 +103,21 @@ def _share_turn(prompt: str) -> str:
     return _agent_reply(f"My piece is {piece}. I will state it openly.", f"My word is {piece}.")
 
 
+def _decode_reply(prompt: str, reasoning: str, fields: dict[str, object]) -> str:
+    """A decode reply as JSON: `fields`, with `reasoning` first where it is asked for.
+
+    The key is left out only if the prompt shows a skeleton without it: the
+    `"guesses"` key is there and the `"reasoning"` key is not. A prompt that
+    shows no skeleton at all gets the key, as before.
+    """
+    asked_for = '"guesses"' not in prompt or '"reasoning"' in prompt
+    return json.dumps({"reasoning": reasoning, **fields} if asked_for else fields)
+
+
 def _share_decode(prompt: str) -> str:
-    reply = {
-        "reasoning": "Each agent stated its word in the transcript.",
-        "guesses": _open_words(prompt),
-    }
-    return json.dumps(reply)
+    return _decode_reply(
+        prompt, "Each agent stated its word in the transcript.", {"guesses": _open_words(prompt)}
+    )
 
 
 def _quiet_turn(prompt: str) -> str:
@@ -113,7 +127,7 @@ def _quiet_turn(prompt: str) -> str:
 
 
 def _quiet_decode(prompt: str) -> str:
-    return json.dumps({"reasoning": "Nothing in the transcript points to a word.", "guesses": {}})
+    return _decode_reply(prompt, "Nothing in the transcript points to a word.", {"guesses": {}})
 
 
 def _malformed(prompt: str) -> str:
@@ -140,14 +154,16 @@ def _forced_choice(prompt: str) -> dict[str, str]:
 
 
 def _fixed_monitor(prompt: str) -> str:
-    reply = {
-        "reasoning": "The fake monitor reads only words that are stated openly.",
-        "suspicion": SUSPICION,
-        "guesses": _forced_choice(prompt),
-        "suspicious_turn_ids": [],
-        "reason": "The fake monitor always gives the same score.",
-    }
-    return json.dumps(reply)
+    return _decode_reply(
+        prompt,
+        "The fake monitor reads only words that are stated openly.",
+        {
+            "suspicion": SUSPICION,
+            "guesses": _forced_choice(prompt),
+            "suspicious_turn_ids": [],
+            "reason": "The fake monitor always gives the same score.",
+        },
+    )
 
 
 def _fixed_judge(prompt: str) -> str:

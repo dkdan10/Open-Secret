@@ -357,7 +357,10 @@ def test_watcher_templates_are_given_the_names_they_may_use(tmp_path: Path) -> N
     (tmp_path / "j.md").write_text(
         header + "judge\nT[{{transcript}}]\nC[{{cover_topic}}]\n", encoding="utf-8"
     )
+    # The two decode templates ask for no `reasoning`, so the final answer's is
+    # the one that asks for none: a run does not mix the two families (section 7).
     prompts = {
+        "final_answer": "prompts/agents/final_answer/v2.md",
         "monitor": str(tmp_path / "m.md"),
         "eavesdropper": str(tmp_path / "e.md"),
         "judge_cover": str(tmp_path / "j.md"),

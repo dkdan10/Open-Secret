@@ -37,6 +37,12 @@ SPLIT_MARKER = "=== turn ==="
 # not be a list word, or a restated skeleton would read as an answer. The data
 # check in `opensecret.data` enforces that (section 9.1).
 GUESS_PLACEHOLDER = "word"
+# The key of the scratch space in a decode reply, as a template writes it. A
+# decode template that names it asks for reasoning in the reply. One of the
+# no-reasoning family (section 7) does not name it anywhere.
+REASONING_KEY = '"reasoning"'
+# The keys under `prompts` of the three templates that ask for guesses.
+DECODE_ROLES = ("final_answer", "monitor", "eavesdropper")
 PROMPTS_DIR = "prompts"
 LOCK_FILE = "prompts/frozen.lock"
 
@@ -135,9 +141,49 @@ def template_paths(config: Config) -> dict[str, str]:
     return paths
 
 
+def asks_for_reasoning(template: Template) -> bool:
+    """Whether a decode template asks for reasoning in the reply: its body names
+    the `"reasoning"` key, in the JSON skeleton or in a sentence about it."""
+    return REASONING_KEY in template.body
+
+
+def check_decode_family(templates: Mapping[str, Template]) -> None:
+    """Refuse decode templates that are not all of one family (section 7).
+
+    The final answer, the monitor and the eavesdropper all ask for reasoning in
+    the reply, or none of them does. A decoder that is given scratch space
+    would otherwise be compared with one that is given none. A clean run has
+    one decode template, the monitor's, and nothing to compare it with.
+
+    The agents' notes are another matter: `private_notes` may be on or off
+    with either family.
+    """
+    asking = {
+        templates[role].path: asks_for_reasoning(templates[role])
+        for role in DECODE_ROLES
+        if role in templates
+    }
+    if len(set(asking.values())) < 2:
+        return
+    ask = ", ".join(path for path, asks in asking.items() if asks)
+    do_not = ", ".join(path for path, asks in asking.items() if not asks)
+    raise PromptError(
+        "the final-answer, monitor and eavesdropper templates must all ask for "
+        f'"reasoning" in the reply, or none of them may. These ask for it: {ask}. '
+        f"These do not: {do_not}. Decoders that are given scratch space are not "
+        "compared with decoders that are given none (SPEC.md section 7)"
+    )
+
+
 def load_templates(config: Config, root: Path) -> dict[str, Template]:
-    """Read every template a run of `config` uses, by its key under `prompts`."""
-    return {role: load_template(path, root) for role, path in template_paths(config).items()}
+    """Read every template a run of `config` uses, by its key under `prompts`.
+
+    The decode templates among them must be of one family: see
+    `check_decode_family`.
+    """
+    templates = {role: load_template(path, root) for role, path in template_paths(config).items()}
+    check_decode_family(templates)
+    return templates
 
 
 def split_agent_template(template: Template) -> AgentParts:
