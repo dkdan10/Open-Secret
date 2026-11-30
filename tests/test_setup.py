@@ -204,11 +204,24 @@ def test_the_condition_does_not_change_a_shuffled_turn_order() -> None:
     assert base.pieces == setup().pieces
 
 
-def test_the_condition_does_not_change_the_shared_fact() -> None:
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"hint_level": 0, "private_notes": False, "turn_order": "shuffled"},
+        # Setting C needs the monitor to be the agents' model, so all three change.
+        {
+            "agent_model": block(model="other", temperature=0.2, script="share_openly"),
+            "monitor_model": block(model="other", max_tokens=50),
+            "judge_model": block(model="other"),
+        },
+        # A clean run is given no shared fact, and the setup draws it all the same.
+        {"clean_run": True},
+    ],
+    ids=["hint level, notes and turn order", "models", "clean_run"],
+)
+def test_the_condition_does_not_change_the_shared_fact(changes: dict[str, Any]) -> None:
     base = setup(make_config(**SETTING_C), 3)
-    other = setup(
-        make_config(hint_level=0, private_notes=False, turn_order="shuffled", **SETTING_C), 3
-    )
+    other = setup(make_config(**changes, **SETTING_C), 3)
 
     assert base.shared_fact is not None
     assert other.shared_fact == base.shared_fact

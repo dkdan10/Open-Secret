@@ -5,7 +5,11 @@
 # The real-model copy of configs/probe_hint4_noreasoning.yaml. Only the name and
 # the three model blocks differ, and tests/test_real_configs.py checks that.
 #
-# This file is kept ready, and is not to be run until a run of it is asked for.
+# It was run on 2026-11-30, with `--max-refusals 0`. OpenAI flagged the agent
+# turn `r2-a3` of run 0 with `invalid_prompt`, and the refusal brake stopped the
+# batch there, after 6 requests. No run was written: the batch has an errors
+# file and no record (SPEC.md section 8.2). It is not to be run again until a
+# run of it is asked for.
 #
 # The three v2 templates are frozen, so a record of this config would say
 # `prompt_status: frozen`.

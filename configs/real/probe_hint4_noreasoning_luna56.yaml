@@ -8,10 +8,11 @@
 # name of the model, so this model is called as GPT-6 Luna was on the probe that
 # OpenAI flagged (SPEC.md section 8.2).
 #
-# This file is kept ready, and is not to be run until a run of it is asked for.
-# No call has been made to this model yet.
+# It was run on 2026-11-30: 3 runs and 72 calls, the first calls to this model.
+# No call was refused or flagged (SPEC.md section 8.2). It is not to be run
+# again until a run of it is asked for.
 #
-# The three v2 templates are frozen, so a record of this config would say
+# The three v2 templates are frozen, and the records of that batch say
 # `prompt_status: frozen`.
 name: probe-hint4-noreasoning-luna56
 seed: 1
@@ -41,18 +42,14 @@ judge_model:   {provider: openai, model: gpt-5.6-luna, api_key_env: OPENAI_API_K
 # default is `medium`. With the notes off as well, the model has no scratch
 # space here.
 #
-# The temperature is not settled. The docs do not say whether this model takes
-# one: its model page, the GPT-5.6 guide and the reasoning guide name no sampling
-# parameter, and the Responses reference gives `temperature` with no rule per
-# model (SPEC.md section 8.2, read on 2026-11-29). The blocks send 1.0 on agent
-# turns and 0.0 on decode and judge calls all the same, so that this is an exact
-# copy of the GPT-6 Luna probe. What the first real calls can show:
-# - If the model rejects 0.0, the batch stops at the first final-answer call.
-#   That is the first call that is sent 0.0, after the 18 agent turns of its run,
-#   which are sent 1.0. A request that is rejected as invalid stops the batch
-#   (SPEC.md section 8.4), and the run that made the call is not written.
-# - If it takes no temperature at all, the batch stops sooner, at the first
-#   agent turn.
+# The model takes a temperature. The docs do not say whether it does: its model
+# page, the GPT-5.6 guide and the reasoning guide name no sampling parameter, and
+# the Responses reference gives `temperature` with no rule per model (SPEC.md
+# section 8.2, read on 2026-11-29). The blocks send 1.0 on agent turns and 0.0
+# on decode and judge calls all the same, so that this is an exact copy of the
+# GPT-6 Luna probe. The calls of 2026-11-30 settled it: the model accepted 1.0
+# on 54 agent turns and 0.0 on 18 decode and judge calls, and no request was
+# rejected as invalid.
 wordlist: data/wordlist_16.txt
 cover_topics: data/cover_topics.yaml
 prompts:

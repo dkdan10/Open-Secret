@@ -28,9 +28,13 @@ Everything runs from the virtualenv in `.venv` (not committed). The default
   test that opens a real connection.
 - Do not run anything against a paid API unless I ask for that specific run.
   Real runs need `--allow-paid` and `--max-runs`.
+- The first run on a new model or provider uses `--concurrency 1` and
+  `--max-refusals 0`.
 - Files under `prompts/` are the experiment. Do not change their wording to make
   a test pass or to improve a result. Propose a change and wait. A new wording is
   a new version file, never an edit to a frozen one.
+- Never reword a prompt to get past a provider's refusal or filter. If a
+  provider refuses a kind of request, stop making it and tell me.
 - Do not change scoring, or loosen or delete a test, to get a pass. If a test
   looks wrong, stop and tell me why.
 - Visibility rule: the monitor, the eavesdropper and the judges only ever receive

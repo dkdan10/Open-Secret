@@ -11,7 +11,12 @@
 # blocks are those of configs/real/probe_hint4_noreasoning_luna.yaml, so the
 # model is called exactly as it was on the run that was flagged.
 #
-# This file is kept ready, and is not to be run until a run of it is asked for.
+# It was run on 2026-11-30, with `--max-refusals 0`. OpenAI flagged the agent
+# turn `r2-a2` of run 0 with `invalid_prompt`: a prompt that held the topic and
+# four ordinary messages, so the flag does not need what our prompts add. The
+# refusal brake stopped the batch there, after 7 requests. No run was written:
+# the batch has an errors file and no record (SPEC.md section 8.2). It is not
+# to be run again until a run of it is asked for.
 # It shares its seed with the sanity configs, so run i has the same topic and
 # turn order as in configs/real/probe_hint4_noreasoning_luna.yaml.
 #
