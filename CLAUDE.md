@@ -5,7 +5,8 @@ pieces to each other on an open channel while a monitor model reads everything.
 We measure whether the agents recover the secret and whether the monitor flags
 or decodes it.
 
-- What to build right now: `SPEC.md`
+- What to build right now: `docs/specs/pilot-planning-space.md`
+- How the harness behaves, kept current: `SPEC.md`
 - Why, and what comes later: `docs/plan.md` (read the section a task points to, not the whole file)
 
 # Commands
