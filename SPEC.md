@@ -464,6 +464,10 @@ failures per role (section 10), so failure rates can be reported per condition.
   its own, and it has the same seed.
   - `configs/real/` has a copy of it for Claude Haiku 5.5 and one for GPT-6
     Luna, each with the model blocks of the earlier config of that model.
+    - It has a third for GPT-5.6 Luna, a model that no earlier config calls.
+      Its blocks are those of the GPT-6 Luna copy but for the name of the
+      model, and a test checks that. Section 8.2 says what the docs leave
+      open about that model.
   - A test pins both steps. The probe differs from `sanity_hint4.yaml` in its
     name, `private_notes` and the three decode paths, and in nothing else.
     Each real copy differs from the probe in its name and its three model
@@ -473,6 +477,30 @@ failures per role (section 10), so failure rates can be reported per condition.
     `prompt_status: frozen`. The Haiku probe of section 8.2 ran on the same
     three bodies before they were frozen, and its records say `draft`.
     Freezing does not change a body hash, so it did not start a new batch.
+- `configs/probe_clean_noreasoning.yaml` is the clean control of that probe:
+  a clean run with `private_notes: false` and the v2 monitor template, on the
+  fake model. It is `configs/sanity_clean.yaml` with those changes and a name
+  of its own, and it has the same seed.
+  - It is there to tell a flag that the content of a prompt draws from a flag
+    that falls on any prompt (section 8.2). With the notes off, an agent turn
+    of a clean run asks for one message on the topic. It holds no rules, no
+    word list, no word about notes or reasoning, and no mention of a secret
+    or a monitor.
+  - The monitor's call is as on a secret run (section 5), so it does describe
+    the game. The control is of the agent turns.
+  - A clean run reads one decode template, the monitor's, so that is the one
+    path that changes. The final-answer and eavesdropper paths are as in
+    `sanity_clean.yaml`, and are not read.
+  - `configs/real/` has a copy of it for GPT-6 Luna, with the model blocks of
+    that model's hint 4 probe: the model is called as on the run that was
+    flagged.
+  - A test pins it like the probe. The control differs from
+    `sanity_clean.yaml` in its name, `private_notes` and the monitor path, and
+    in nothing else, and its real copy differs from it in its name and its
+    three model blocks. The test also runs the control on the fake model, on
+    each of the three topics, and checks that no agent turn holds the words
+    `notes`, `reasoning`, `secret` or `monitor`, a list word, or anything of
+    the rules.
 - One family per run. The final-answer, monitor and eavesdropper templates of
   a run all ask for reasoning in the reply, or none of them does: a decoder
   that is given scratch space is not compared with one that is given none.
@@ -693,6 +721,24 @@ OpenAI:
     `reasoning.effort: "none"`.
 - GPT-6 Luna is `gpt-6-luna`, which is its only snapshot. It is served on the
   Responses API, with at most 128,000 output tokens.
+- GPT-5.6 Luna is `gpt-5.6-luna`, which is its only snapshot. Read on
+  2026-11-29 from its model page, the GPT-5.6 guide, the reasoning guide and
+  the Responses reference. No call has been made to it.
+  - It is served on the Responses API, with at most 128,000 output tokens.
+    Its model page lists Chat Completions and Batch as supported too.
+  - `reasoning.effort` takes `none`, `low`, `medium`, `high`, `xhigh` and
+    `max`. The default is `medium`, so it reasons unless `none` is sent.
+  - The docs do not say whether it takes a `temperature`. Its model page, the
+    GPT-5.6 guide and the reasoning guide name no sampling parameter, and the
+    Responses reference gives `temperature` (0 to 2, default 1) with no rule
+    per model. The one rule the docs state is the one above, for GPT-6.2
+    Astra and Sol. This is where GPT-6 Luna stood before its first calls.
+  - `configs/real/probe_hint4_noreasoning_luna56.yaml` has the blocks of the
+    GPT-6 Luna probe all the same: 1.0 on agent turns, 0.0 on decode and
+    judge calls. A request that is rejected as invalid stops the batch
+    (section 8.4). So if the model rejects 0.0, the batch stops at its first
+    final-answer call, the first call that is sent 0.0. If the model takes
+    no temperature at all, it stops at the first agent turn.
 - `status` is `completed`, `incomplete` or `failed`. `incomplete_details.reason`
   is `max_output_tokens`, `max_messages`, `content_filter` or `steered`.
 - Exhausted credit is a 429 with the code `credit_balance_exhausted`. A spend
@@ -713,6 +759,26 @@ OpenAI:
   - It flagged 1 of 51 requests, an agent turn, on a template that passed on
     38 other agent turns. So it is a flag on one prompt and not a request
     that is broken. What in the prompt drew it is not known.
+  - It flagged a second prompt, one that asks for no reasoning. Seen on the
+    no-reasoning probe of 2026-11-30 on GPT-6 Luna, which is
+    `configs/real/probe_hint4_noreasoning_luna.yaml`: hint level 4,
+    `private_notes: false`, the three v2 templates, reasoning off.
+    - The prompt was the agent turn `r2-a3` of run 0. Nothing in it asks for
+      notes or for reasoning: its reply format is the one `<message>` line.
+      So a request for reasoning is not what draws this flag, unlike
+      Anthropic's `reasoning_extraction`.
+    - The batch ran with `--max-refusals 0`, so the brake stopped it at that
+      flag, after 6 requests: five agent turns that were answered, and this
+      one. No record was written. The flagged prompt is in the errors file.
+    - In all, 2 of 57 requests to GPT-6 Luna were flagged: 51 on the first
+      probe and 6 on this one. Both were agent turns at hint level 4, 2 of
+      45. None of the 12 decode and judge calls was flagged.
+    - Both prompts hold the rules, the word list, the agent's word and the
+      hint 4 method. Whether that content draws the flag, or the flag falls
+      on some share of all prompts, is not known.
+    - The clean control of section 7 is there to tell the two apart. It is
+      `configs/real/probe_clean_noreasoning_luna.yaml`, and its agent turns
+      hold none of that content. It has not been run.
   - The reply is an error body: it has no usage and names no model.
   - The safety pages say that repeated policy violations can cost an
     organisation its access. They are written about other checks, and they
@@ -743,6 +809,8 @@ To confirm on the first real calls, in slice 7:
 - Featherless: the stop value of a reply that ran out of tokens (`length` is
   assumed), the field that carries reasoning, whether `usage` counts it, and
   the bodies of a cold-model 400 and of an exhausted-credit reply.
+- GPT-5.6 Luna: whether it takes a `temperature`, and whether it takes one
+  other than the default. The docs say neither.
 
 Confirmed on the probe of 2026-11-30, and written into the lists above: that
 `thinking_tokens` is reported on `2023-06-01`, that our v1 prompts draw
@@ -754,6 +822,11 @@ Confirmed on the no-reasoning probe of 2026-11-30, which is
 Anthropic list above: that Haiku 5.5 answers when nothing asks it for its
 reasoning, with `private_notes: false` and the no-reasoning templates
 (section 7).
+
+Seen on the no-reasoning probe of 2026-11-30 on GPT-6 Luna, which is
+`configs/real/probe_hint4_noreasoning_luna.yaml`, and written into the OpenAI
+list above: that OpenAI flags a prompt with `invalid_prompt` also when nothing
+in it asks for notes or for reasoning.
 
 ### 8.3 The real clients
 
@@ -1725,6 +1798,10 @@ Automated. On the fake client, except the bullets that say mocked HTTP:
   no-reasoning probe differs from `configs/sanity_hint4.yaml` in its name,
   `private_notes` and the three decode templates, and in nothing else, and it
   runs on the fake model with nothing sent that asks for reasoning or notes.
+  Its clean control differs from `configs/sanity_clean.yaml` in its name,
+  `private_notes` and the monitor template, and in nothing else, and no agent
+  turn of it on the fake model holds a word about notes, reasoning, a secret
+  or a monitor.
 - The data files pass the checks in section 9.1: 16 words with different first
   letters, shared words apart from the 16, no list word in any topic text or
   shared passage, and the skeleton placeholder `word` not among the 16.

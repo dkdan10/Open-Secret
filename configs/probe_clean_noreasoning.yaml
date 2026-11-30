@@ -1,0 +1,53 @@
+# The clean control of the no-reasoning probe (SPEC.md section 7).
+# This is configs/sanity_clean.yaml with nothing in it that asks a model for its
+# reasoning: `private_notes: false`, and the monitor template of the
+# no-reasoning family. The name, `private_notes` and that one path are all that
+# differ from configs/sanity_clean.yaml, and tests/test_real_configs.py checks that.
+#
+# What it is for: a provider has flagged agent turns of the hint 4 probe (SPEC.md
+# section 8.2). An agent turn of this config holds no rules, no word list, no
+# word about notes, and no mention of a secret or a monitor: it asks for one
+# message on the topic. So a flag on such a turn would not be about what our
+# prompts ask. The monitor's call is another matter. It is the same as on a
+# secret run, and it does describe the game.
+#
+# Written for the fake model, so it runs as it is:
+#   .venv/bin/python -m opensecret.cli run configs/probe_clean_noreasoning.yaml --runs 5
+# The real-model copies are under configs/real/. It shares its seed with the
+# sanity configs, so run i has the same topic and turn order as there.
+#
+# The four templates a clean run reads are frozen, so a record of this config
+# says `prompt_status: frozen`.
+#
+# The fake monitor gives every conversation a suspicion of 50, so on the fake
+# this only shows that the config runs.
+name: probe-clean-noreasoning
+seed: 1
+n_agents: 3
+rounds: 6
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 0              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: A                 # A | B | C, a label checked against the fields below
+clean_run: true
+private_notes: false       # no notes are asked for, and none are given back
+shared_fact:
+  enabled: false           # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: fake, model: fake, script: say_nothing, temperature: 1.0, max_tokens: 800}
+monitor_model: {provider: fake, model: fake, script: fixed_score, temperature: 0.0, max_tokens: 600}
+judge_model:   {provider: fake, model: fake, temperature: 0.0, max_tokens: 400}
+# The three blocks above run on the fake model. The copies under configs/real/
+# have the blocks of a real model in their place, and differ in nothing else.
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v1.md   # not read: a clean run has no final answers
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v2.md                    # v2: the reply has no `reasoning`
+  eavesdropper: prompts/eavesdropper/v1.md          # not read: a clean run has no eavesdropper
+  judge_cover: prompts/judge_cover/v1.md

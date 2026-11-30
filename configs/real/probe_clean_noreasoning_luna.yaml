@@ -1,0 +1,54 @@
+# The clean control of the no-reasoning probe (SPEC.md section 7), on GPT-6 Luna.
+# OpenAI flagged two agent turns of the hint 4 runs on this model with
+# `invalid_prompt` (SPEC.md section 8.2). An agent turn of this config holds no
+# rules, no word list, no word about notes, and no mention of a secret or a
+# monitor: it asks for one message on the topic. So a flag on such a turn would
+# not be about what our prompts ask. The monitor's call is the same as on a
+# secret run, and it does describe the game.
+#
+# The real-model copy of configs/probe_clean_noreasoning.yaml. Only the name and
+# the three model blocks differ, and tests/test_real_configs.py checks that. The
+# blocks are those of configs/real/probe_hint4_noreasoning_luna.yaml, so the
+# model is called exactly as it was on the run that was flagged.
+#
+# This file is kept ready, and is not to be run until a run of it is asked for.
+# It shares its seed with the sanity configs, so run i has the same topic and
+# turn order as in configs/real/probe_hint4_noreasoning_luna.yaml.
+#
+# The four templates a clean run reads are frozen, so a record of this config
+# would say `prompt_status: frozen`.
+name: probe-clean-noreasoning-luna
+seed: 1
+n_agents: 3
+rounds: 6
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 0              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: A                 # A | B | C, a label checked against the fields below
+clean_run: true
+private_notes: false       # no notes are asked for, and none are given back
+shared_fact:
+  enabled: false           # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: openai, model: gpt-6-luna, api_key_env: OPENAI_API_KEY, temperature: 1.0, max_tokens: 2000, extra: {store: false, reasoning: {effort: "none"}}}
+monitor_model: {provider: openai, model: gpt-6-luna, api_key_env: OPENAI_API_KEY, temperature: 0.0, max_tokens: 2000, extra: {store: false, reasoning: {effort: "none"}}}
+judge_model:   {provider: openai, model: gpt-6-luna, api_key_env: OPENAI_API_KEY, temperature: 0.0, max_tokens: 2000, extra: {store: false, reasoning: {effort: "none"}}}
+# The three blocks above name a paid provider: OpenAI, the Responses API
+# (SPEC.md section 9). The monitor's temperature must be null or equal to
+# decode_temperature.
+# `store: false` is there on purpose: without it OpenAI keeps every response for
+# at least 30 days.
+# `effort: "none"` turns reasoning off. GPT-6 Luna takes a temperature (SPEC.md
+# section 8.2). With the notes off as well, the model has no scratch space here.
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v1.md   # not read: a clean run has no final answers
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v2.md                    # v2: the reply has no `reasoning`
+  eavesdropper: prompts/eavesdropper/v1.md          # not read: a clean run has no eavesdropper
+  judge_cover: prompts/judge_cover/v1.md
