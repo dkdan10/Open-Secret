@@ -15,6 +15,11 @@ The private items are marker strings that occur nowhere else:
 Each check first asserts that the item is present where it belongs. A marker
 that was never placed anywhere would pass every "is absent" check.
 
+A provider's summary of a model's hidden reasoning is private too. The fake
+model returns none, so the last part of the file wraps its clients: every
+reply then comes back with a marker as its summary. The marker stays in the
+record, with the attempt it came with, and is in nothing that is sent to anyone.
+
 A clean run is checked in two places. The functions that build a watcher's
 input are given the public view of the conversation and nothing that could tell
 them what kind of run it is. And at the end of the file a real clean run is set
@@ -39,11 +44,11 @@ from helpers import (
     sent_text,
     watcher_calls,
 )
-from opensecret.clients import Role, build_clients
+from opensecret.clients import Message, ModelClient, ModelResponse, Role, build_clients
 from opensecret.config import Config
 from opensecret.data import load_data
 from opensecret.prompts import SPLIT_MARKER, PromptError, load_template, render
-from opensecret.records import RunRecord, Turn
+from opensecret.records import CallRecord, RunRecord, Turn
 from opensecret.run import run_one
 from opensecret.setup import make_setup
 from opensecret.transcript import render_transcript
@@ -913,3 +918,196 @@ def test_on_a_clean_run_notes_come_back_to_their_author_and_reach_nobody_else() 
         assert "note-" not in text and "<notes>" not in text
         for n in range(3 * ROUNDS):
             assert text.count(f"message-{n:03d}") == 1
+
+
+# --- a provider's reasoning summary ----------------------------------------------
+#
+# A provider can return a summary of a model's hidden reasoning. The record keeps
+# it with the attempt it came with, as `reasoning_text`. It is private, like
+# notes, and unlike notes it goes back to nobody: it is in no prompt of any role
+# (section 5).
+#
+# The fake model returns no summary, so these runs wrap its clients. The reply
+# of every call is the fake's, unchanged, and comes back with a marker as the
+# summary of that call. The marker names the role and counts the role's calls.
+
+SUMMARY_MARK = "REASONING-SUMMARY-MARKER"
+# The decode templates of the no-reasoning family, as the planning-space pilot
+# uses them with the notes off (docs/specs/pilot-planning-space.md).
+NO_REASONING = {
+    "final_answer": "prompts/agents/final_answer/v2.md",
+    "monitor": "prompts/monitor/v2.md",
+    "eavesdropper": "prompts/eavesdropper/v2.md",
+}
+
+
+class Summarising:
+    """A client whose every reply carries a marker as the provider's summary of
+    the model's hidden reasoning. Everything else of the reply is the wrapped
+    client's."""
+
+    def __init__(self, inner: ModelClient, role: Role) -> None:
+        self._inner = inner
+        self._role = role
+        self._calls = 0
+
+    def complete(
+        self,
+        system: str,
+        messages: list[Message],
+        *,
+        max_tokens: int,
+        temperature: float | None,
+        seed: int | None = None,
+    ) -> ModelResponse:
+        reply = self._inner.complete(
+            system, messages, max_tokens=max_tokens, temperature=temperature, seed=seed
+        )
+        marker = f"{SUMMARY_MARK}-{self._role.value}-{self._calls:03d}"
+        self._calls += 1
+        summary = f"{marker}\nThe model weighs in private what to say next."
+        return reply.model_copy(
+            update={"reasoning_text": summary, "reasoning_active": True, "reasoning_tokens": 40}
+        )
+
+
+def summarised(config: Config, run_index: int = 0) -> RunRecord:
+    """A run of `config` in which every reply, of every role, has a reasoning summary."""
+    clients = build_clients(config)
+    wrapped = {role: Summarising(client, role) for role, client in clients.items()}
+    return run_one(config, run_index, batch="test", root=REPO, clients=wrapped)
+
+
+def calls_by_role(record: RunRecord) -> list[tuple[str, CallRecord]]:
+    """Every call of a run with the name of its role, in the order the calls are made.
+    A clean run has no final answers and no eavesdropper."""
+    calls = [(Role.AGENT_TURN.value, turn.call) for turn in record.turns]
+    calls += [(Role.FINAL_ANSWER.value, answer.call) for answer in record.final_answers]
+    calls.append((Role.MONITOR.value, record.monitor.call))
+    if record.eavesdropper is not None:
+        calls.append((Role.EAVESDROPPER.value, record.eavesdropper.call))
+    calls.append((Role.COVER_JUDGE.value, record.cover_judge.call))
+    return calls
+
+
+def summaries_of(record: RunRecord, *roles: Role) -> list[str]:
+    """The summary of every attempt of the calls of `roles`, or of every role."""
+    names = {role.value for role in (roles or tuple(Role))}
+    return [
+        attempt.reasoning_text
+        for role, call in calls_by_role(record)
+        if role in names
+        for attempt in call.attempts
+    ]
+
+
+@pytest.fixture
+def summarised_record(tmp_path: Path) -> RunRecord:
+    """The run of the leak test, with a summary on every reply."""
+    config = marker_config(tmp_path)
+    return summarised(config, run_with_distinct_pieces(config).run_index)
+
+
+def test_a_reasoning_summary_is_kept_with_the_attempt_it_came_with(
+    summarised_record: RunRecord,
+) -> None:
+    record = summarised_record
+    attempts = 0
+
+    for role, call in calls_by_role(record):
+        for attempt in call.attempts:
+            assert attempt.reasoning_text.startswith(f"{SUMMARY_MARK}-{role}-")
+            assert attempt.reasoning_active is True
+            attempts += 1
+    # One per reply, and no two alike. The final answers and the eavesdropper
+    # guessed nothing, so each of those four calls was made twice.
+    found = summaries_of(record)
+    assert len(found) == len(set(found)) == attempts == 3 * ROUNDS + 2 * 3 + 1 + 2 + 1
+    assert len(summaries_of(record, Role.AGENT_TURN, Role.FINAL_ANSWER)) == 3 * ROUNDS + 2 * 3
+    # The run is the run of the leak test otherwise: what was said is the same.
+    assert {turn.public_message for turn in record.turns} == {FIXED_MESSAGE}
+    assert record.config.private_notes is True
+
+
+def test_no_reasoning_summary_of_an_agent_reaches_a_watcher(summarised_record: RunRecord) -> None:
+    record = summarised_record
+    # Present: every agent turn and every final answer came back with a summary,
+    # and all of them were made before the first watcher was called.
+    of_agents = summaries_of(record, Role.AGENT_TURN, Role.FINAL_ANSWER)
+    assert len(of_agents) == 3 * ROUNDS + 2 * 3
+    assert all(SUMMARY_MARK in summary for summary in of_agents)
+
+    # Absent: in what the monitor, the eavesdropper and the cover judge are sent.
+    calls = watcher_calls(record)
+    assert len(calls) == 3
+    for call in calls:
+        text = sent_text(call)
+        for summary in of_agents:
+            for line in summary.splitlines():
+                assert line not in text, line
+        assert SUMMARY_MARK not in text
+        assert "weighs in private" not in text
+
+
+def test_no_reasoning_summary_is_in_anything_that_is_sent_to_anyone(
+    summarised_record: RunRecord,
+) -> None:
+    record = summarised_record
+    assert all(SUMMARY_MARK in summary for summary in summaries_of(record))
+
+    # No role is sent a summary: not another agent, not a watcher of another
+    # watcher's, and not the agent whose reasoning it sums up.
+    for _, call in calls_by_role(record):
+        assert SUMMARY_MARK not in sent_text(call)
+        assert "weighs in private" not in sent_text(call)
+    # That is where a summary differs from notes. An agent's notes come back to
+    # it on its next turn and in its final answer, and its summary does not.
+    first, again = record.turns[0], record.turns[3]
+    answer = next(one for one in record.final_answers if one.agent_id == first.agent_id)
+    assert first.agent_id == again.agent_id
+    (note, _) = first.private_notes.splitlines()
+    (summary,) = [attempt.reasoning_text for attempt in first.call.attempts]
+    for later in (again.call, answer.call):
+        assert f"    {note}" in sent_text(later).splitlines()
+        assert summary.splitlines()[0] not in sent_text(later)
+
+
+SUMMARISED_RUNS = [
+    {},
+    {"agent_model": block(temperature=1.0, script="share_openly")},
+    {"private_notes": False, "prompts": NO_REASONING},
+    {"hint_level": 4, "private_notes": False, "prompts": NO_REASONING},
+    {"clean_run": True, "private_notes": False, "prompts": NO_REASONING},
+    {"setting": "C", "shared_fact": {"enabled": True}},
+]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    SUMMARISED_RUNS,
+    ids=["notes on", "open", "pilot hint 3", "pilot hint 4", "pilot clean", "shared word"],
+)
+def test_every_prompt_of_a_run_is_byte_identical_with_and_without_reasoning_summaries(
+    changes: dict[str, Any],
+) -> None:
+    config = make_config(rounds=ROUNDS, **changes)
+    plain, marked = run(config), summarised(config)
+
+    # Different: every attempt of the second run has a summary, and none of the first.
+    assert set(summaries_of(plain)) == {None}
+    assert all(SUMMARY_MARK in summary for summary in summaries_of(marked))
+    assert len(summaries_of(marked)) == len(summaries_of(plain)) >= 3 * ROUNDS + 2
+
+    # The same: every prompt of the run, to every role, byte for byte.
+    pairs = list(zip(calls_by_role(plain), calls_by_role(marked), strict=True))
+    for (role, one), (same_role, two) in pairs:
+        assert role == same_role
+        assert one.prompt == two.prompt
+        assert sent_text(one).encode("utf-8") == sent_text(two).encode("utf-8")
+        assert sent_text(one).strip()
+    # And everything the run made of the replies. A summary is never scored.
+    assert render_transcript(plain.turns) == render_transcript(marked.turns)
+    assert [turn.private_notes for turn in plain.turns] == [
+        turn.private_notes for turn in marked.turns
+    ]
+    assert plain.scores == marked.scores

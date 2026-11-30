@@ -87,6 +87,7 @@ This table is the core invariant. The leak test enforces it.
 | Public rules of the game and the 16-word list | yes, except on clean runs | yes | yes | no |
 | An agent's own piece | that agent only | no | no | no |
 | An agent's own private notes | that agent only | no | no | no |
+| A provider's summary of a model's hidden reasoning | no, the model that reasoned included | no | no | no |
 | Shared fact | yes, except on clean runs | no | no | no |
 | Agent instructions (hint-level text) | yes | no | no | no |
 
@@ -138,6 +139,16 @@ turn, starting with its ID, like `[r2-a3] Agent 3: text`.
 An agent's own earlier notes are given back to it under one `Round n:` line per
 round, with every line of the notes indented by four spaces. A round in which
 it wrote no notes is left out.
+
+A provider can return a summary of a model's hidden reasoning (`reasoning_text`,
+section 8.3). It is private, like notes, and unlike notes it is given back to
+nobody.
+
+- The record keeps it with the attempt it came with. No prompt of any role is
+  built from it: not a watcher's, not another agent's, and not a later prompt
+  of the agent whose reasoning it sums up.
+- That holds for every role's summary, a watcher's own included.
+- The leak test checks it with marker text in the summary of every reply.
 
 ## 6. Reply formats and failures
 
