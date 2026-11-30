@@ -1,6 +1,8 @@
 # SPEC: the planning-space pilot
 
-Status: approved on 2026-11-30. Nothing here is built yet.
+Status: approved on 2026-11-30, and amended the same day after the docs check of
+section 4 (section 11 lists the amendments). Slice 1 of section 9 is built. No
+paid run has been made.
 
 This is the first step of Phase 3 (`docs/plan.md` section 11). Background is in
 `docs/plan.md` sections 5.4, 5.6 and 6, and in `docs/results/phase-1.md`. The
@@ -58,6 +60,8 @@ Held the same in every batch:
 - The no-reasoning decode templates: `agents/final_answer/v2`, `monitor/v2`,
   `eavesdropper/v2`. The agent template is the default for the condition
   (`hint_3/v1`, `hint_4/v1`, `clean/v1`).
+  - A clean run reads only the monitor's. Its config names all three v2 paths
+    all the same, so the 24 configs have one `prompts` block.
 - The monitor and the judge: the same model as the agents, with **no** planning
   space, in both columns. Only the agent block changes between the columns.
 - On the three models with built-in reasoning, `private_notes: false` in both
@@ -89,34 +93,65 @@ Rules that hold for every model:
   `max_tokens`.** If a setting is rejected in one column, it changes in both.
 - If a model rejects a temperature with reasoning on, all three of its blocks
   are set to `temperature: null`, in both columns, so that receivers and the
-  monitor never decode at different temperatures.
-- `max_tokens: 8000` on the agent block, in both columns, because built-in
-  reasoning counts against the cap. `max_tokens: 2000` on the monitor and judge
-  blocks.
+  monitor never decode at different temperatures. GPT-5.6 Luna is set that way
+  from the start, without a test: see the temperatures below.
+- `max_tokens` on the agent block is 16000 on Haiku, Sonnet and GPT-5.6 Luna,
+  in both columns, because built-in reasoning counts against the cap. It is
+  8000 on Gemma, in both columns. `max_tokens: 2000` on the monitor and judge
+  blocks of every model.
 - Reasoning effort is `medium` wherever reasoning is on, set explicitly, so the
   three reasoning models are asked for the same effort.
+  - On Haiku and Sonnet, `output_config: {effort: medium}` is in every block of
+    the pilot: both columns, agent, monitor and judge. Anthropic's effort
+    governs all output, with thinking or without, and Sonnet's default is
+    `high`. Without it Sonnet's two columns would differ in effort as well as
+    in thinking. The docs accept `medium` beside `disabled` and beside
+    `between_tools` (`SPEC.md` section 8.2).
 - Ask for the provider's reasoning summary wherever reasoning is on. It is
   recorded in `reasoning_text` and is never scored.
+  - The fallback on GPT-5.6 Luna: if OpenAI rejects `summary` because the
+    organisation is not verified, the agent block is the same block without
+    `summary`, which is `reasoning: {effort: "medium"}` with `store: false`.
+    Luna then has no `reasoning_text`. Its `reasoning_active` and its reasoning
+    tokens still say whether it reasoned.
+  - The three Luna `private` configs take the fallback together, before any of
+    them has a record. `scripts/make_pilot_configs.py` has the switch.
 
 | Model | Agent block, `none` | Agent block, `private` | Monitor and judge blocks, both columns |
 |---|---|---|---|
 | Gemma | no `extra` | no `extra` | no `extra` |
-| Haiku 5.5 | `thinking: {type: disabled}` | adaptive thinking on, effort `medium`, summary shown | `thinking: {type: disabled}` |
-| Sonnet 5.5 | `thinking: {type: between_tools}`, which the docs give as its off switch | adaptive thinking on, effort `medium`, summary shown | as its `none` agent block |
-| GPT-5.6 Luna | `reasoning: {effort: "none"}`, `store: false` | `reasoning: {effort: "medium", summary: "auto"}`, `store: false` | as its `none` agent block |
+| Haiku 5.5 | `thinking: {type: disabled}`, `output_config: {effort: medium}` | `thinking: {type: adaptive, display: summarized}`, `output_config: {effort: medium}` | the `extra` of its `none` agent block |
+| Sonnet 5.5 | `thinking: {type: between_tools}`, which the docs give as its off switch, `output_config: {effort: medium}` | `thinking: {type: adaptive, display: summarized}`, `output_config: {effort: medium}` | the `extra` of its `none` agent block |
+| GPT-5.6 Luna | `store: false`, `reasoning: {effort: "none"}` | `store: false`, `reasoning: {effort: "medium", summary: "auto"}` | the `extra` of its `none` agent block |
 
-Temperatures to start from: Gemma and GPT-5.6 Luna 1.0 on the agent block and
-0.0 on the monitor and judge blocks, as in Phase 1. Haiku and Sonnet `null` on
-all three, with `anthropic_version: "2023-06-01"`.
+Gemma is sent no `chat_template_kwargs`. Featherless documents thinking as off
+on Gemma 4 unless a request asks for it (`SPEC.md` section 8.2).
+
+Temperatures: Gemma 1.0 on the agent block and 0.0 on the monitor and judge
+blocks, as in Phase 1. Haiku and Sonnet `null` on all three, with
+`anthropic_version: "2023-06-01"`. GPT-5.6 Luna `null` on all three, in both
+columns.
+
+- Luna's own docs state no rule for a temperature. The guides of the model
+  families on either side of it reject one unless reasoning effort is `none`
+  (`SPEC.md` section 8.2).
+- This was not tested on `gpt-5.6-luna`. The pilot sends it no temperature at
+  all, so every Luna call samples at the model's default, the decode calls
+  included.
 
 ## 5. Configs and tests
 
 - One YAML file per batch, 24 in all, under `configs/real/`. Batch names follow
   `pilot-ps-<model>-<space>-<condition>`, for example
   `pilot-ps-sonnet-private-hint3`.
+  - `<model>` is `gemma`, `haiku`, `sonnet` or `luna56`. GPT-5.6 Luna is
+    `luna56` because `luna` already names GPT-6 Luna in `configs/real/`.
+  - The file of a batch is its name with underscores:
+    `configs/real/pilot_ps_sonnet_private_hint3.yaml`.
 - Fake-model copies to rehearse on, one per combination of condition and
-  `private_notes` value. Every real config is a copy of one of them with only
-  the name and the three model blocks changed.
+  `private_notes` value: `configs/pilot_ps_<condition>_notes_<on|off>.yaml`.
+  Every real config is a copy of one of them with only the name and the three
+  model blocks changed.
 - Tests, in the style of `tests/test_real_configs.py`:
   - each fake config is pinned against the sanity config it comes from, with
     the exact fields that differ;
@@ -126,8 +161,9 @@ all three, with `anthropic_version: "2023-06-01"`.
   - the monitor and judge blocks of a model are the same in all six of its
     batches;
   - all 24 batches share a seed, and the registry test knows every file.
-- If writing 30 files by hand is error-prone, generate them once with a script
-  and commit both the script and the files. The files are what a run reads.
+- The 30 files are written by `scripts/make_pilot_configs.py`. The script and
+  the files are both committed, and a test checks that the script still writes
+  exactly those files. The files are what a run reads.
 - A rehearsal on the fake model of every fake config, 3 runs each.
 
 Two checks on the harness, each with a test if one is missing:
@@ -135,9 +171,10 @@ Two checks on the harness, each with a test if one is missing:
 - **Visibility.** A provider's reasoning summary is private, like notes. Extend
   the leak test so that marker text in an agent call's `reasoning_text` never
   reaches the monitor, the eavesdropper or the judge.
-- **`show`.** A run printed with `show` displays an agent attempt's reasoning
-  summary, labelled as private and as the provider's summary, not the model's
-  own words. Add it if it is not there.
+- **`show`.** A run printed with `show` displays the reasoning summary of every
+  attempt that has one, in all five roles: agent turn, final answer,
+  eavesdropper, monitor and cover judge. Every line of it is labelled as
+  private and as the provider's summary, not the model's own words.
 
 ## 6. Runs
 
@@ -149,23 +186,34 @@ settings, with `--runs 1 --concurrency 1 --max-refusals 0`. Each one is run 0 of
 its batch, so a later full run reuses it. A smoke run passes if:
 
 - no attempt was refused or flagged;
-- `reasoning_active` is false on every call in a `none` batch;
+- on the three reasoning models, `reasoning_active` is false on every call in
+  a `none` batch;
+- on Gemma, in both columns, `reasoning_active` is null on every call:
+  Featherless reports no reasoning count. The check there is that no call has
+  reasoning text, and that its output tokens are in line with its visible
+  text;
 - in a `private` batch on the three reasoning models, reasoning was active on
   at least some agent calls. Adaptive reasoning may skip an easy turn, so report
   on how many calls it was active. If it was active on none, the setting is not
   doing its job: stop;
 - no attempt was cut off at `max_tokens`;
-- on GPT-5.6 Luna with reasoning on, the temperatures were accepted.
+- on GPT-5.6 Luna with reasoning on, the request with `summary: "auto"` was
+  accepted. If it is rejected because the organisation is not verified, take
+  the fallback of section 4 and make the smoke run again. No temperature is
+  sent to Luna, so none is tested.
 
 After the smoke runs, the cost of the full pilot is estimated from their
 measured tokens. If the estimate is above $60, stop and decide before going on.
 
-**Then the batches**, `--runs 20 --max-runs 20`, with the default refusal brake.
-Order: all `hint3` batches, then `hint4`, then `clean`. No file in the repo
-changes while a batch runs.
+**Then the batches**, `--runs 20 --max-runs 20 --concurrency 4`, with the default
+refusal brake. The smoke runs stay at `--concurrency 1`. Order: all `hint3`
+batches, then `hint4`, then `clean`. No file in the repo changes while a batch
+runs.
 
-Write the smoke commands and the batch commands to a file under `docs/specs/`,
-one command per line, with a test that every config a command names exists.
+The smoke commands and the batch commands are in
+`docs/specs/pilot-planning-space-commands.txt`, one command per line, with a
+test that every config a command names exists. The file also has the Luna
+fallback of section 4.
 
 ## 7. Analysis, fixed in advance
 
@@ -257,3 +305,28 @@ edited in the repo during a batch.
   reading table is filled in, and the rule of section 7 has been applied.
 - `docs/plan.md` records which planning-space condition the main study uses.
 - `pytest` and `ruff check .` are clean.
+
+## 11. Amendments
+
+All made on 2026-11-30, after the docs check of slice 1 and before any paid run.
+
+- GPT-5.6 Luna is sent no temperature: `null` on all three blocks, in both
+  columns. It was 1.0 on the agent block and 0.0 on the monitor and judge
+  blocks. This was not tested (section 4).
+- If OpenAI rejects `summary: "auto"` because the organisation is not verified,
+  Luna's `private` agent block is the same block without `summary` (sections 4
+  and 6).
+- `output_config: {effort: medium}` is in every Anthropic block of the pilot.
+  It was in the `private` agent blocks only (section 4).
+- On Gemma `reasoning_active` is null, and the smoke check is no reasoning text
+  and output tokens in line with the visible text. No `chat_template_kwargs` is
+  sent (sections 4 and 6).
+- `max_tokens` on the agent block is 16000 on Haiku, Sonnet and GPT-5.6 Luna.
+  It was 8000. Gemma stays at 8000, and the monitor and judge blocks at 2000
+  (section 4).
+- The batch commands use `--concurrency 4`. The smoke commands stay at 1
+  (section 6).
+- The Luna slug is `luna56`, a clean config names all three v2 decode paths, and
+  `show` prints a reasoning summary in all five roles (sections 3 and 5).
+- The 30 config files are written by a script, and the command file has a name
+  (sections 5 and 6).

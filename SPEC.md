@@ -721,6 +721,9 @@ OpenAI:
   - GPT-6 Luna takes one. On the probe of 2026-11-30 it accepted 1.0 on 38
     agent turns and 0.0 on 12 decode and judge calls, with
     `reasoning.effort: "none"`.
+  - Read again on 2026-11-30: the docs do state a rule, in the guides of
+    GPT-5.2, GPT-5.4 and GPT-6. It is in the list of that date, at the end of
+    this section.
 - GPT-6 Luna is `gpt-6-luna`, which is its only snapshot. It is served on the
   Responses API, with at most 128,000 output tokens.
 - GPT-5.6 Luna is `gpt-5.6-luna`, which is its only snapshot. Read on
@@ -876,6 +879,95 @@ Confirmed on the no-reasoning probe of 2026-11-30 on GPT-5.6 Luna, which is
 `configs/real/probe_hint4_noreasoning_luna56.yaml`, and written into the
 OpenAI list above: that GPT-5.6 Luna takes a `temperature`, 1.0 and 0.0
 alike, and that none of its 72 calls on that probe was flagged.
+
+Read from the live API docs on 2026-11-30, for the planning-space pilot
+(`docs/specs/pilot-planning-space.md`). No call has been made on any of these
+settings yet: a smoke run of the pilot is the first.
+
+Anthropic, Messages API:
+
+- `output_config.effort` governs all output, with thinking or without: the
+  docs say it "affects all tokens in the response" and "works with or without
+  thinking".
+  - Sonnet 5.5's default is `high` and Haiku 5.5's is `medium`. So a Sonnet 5.5
+    request with thinking off and no effort runs at `high`.
+  - An explicit `medium` is accepted beside both off switches: `disabled` on
+    Haiku 5.5 and `between_tools` on Sonnet 5.5 each work at `low`, `medium`
+    and `high`.
+  - Setting effort to the model's default is the same as leaving it out.
+- `between_tools` takes no other field inside `thinking`: `display`,
+  `budget_tokens` or `block_binding` beside it is a 400. `output_config` is a
+  field of the request, not of `thinking`, so the two go together.
+- Adaptive thinking is the default on Haiku 5.5 and Sonnet 5.5. The model
+  decides on each request whether to think.
+  - At `medium` it "might skip thinking for simple queries". A reply that
+    skipped has no `thinking` block, and no effort level promises one.
+- With `display: "summarized"` the text of a `thinking` block is a summary that
+  a different model writes, not the model that was called. The bill is for the
+  full thinking, not for the summary.
+- `2023-06-01` is still a listed version. `2026-10-21` is the latest.
+
+OpenAI:
+
+- A temperature with reasoning on. GPT-5.6 Luna's own pages state no rule: its
+  model page, the GPT-5.6 guide, the guide for upgrading to GPT-5.6, the
+  reasoning guide and the Responses reference.
+  - The guides of the model families on either side of it do. The GPT-5.2 and
+    GPT-5.4 guides say `temperature`, `top_p` and `logprobs` are "only
+    supported" with reasoning effort `none`, and that a request with any other
+    effort "will raise an error".
+  - The GPT-6 guide covers GPT-6 Astra, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Sol
+    and GPT-6 Luna. It says: "When reasoning effort is not `none`, remove
+    `temperature`, `top_p`, and `top_logprobs`."
+  - So the line above, that the docs state no rule for GPT-5.x or the Luna
+    models, is wrong for GPT-5.2, for GPT-5.4, and for GPT-6 Luna with
+    reasoning on. The probes agree with the rule as far as they went: both Luna
+    models took a temperature with effort `none`.
+  - Not tested on `gpt-5.6-luna`. The pilot sends it no temperature, in either
+    column: `temperature: null` on all three blocks. So no call with reasoning
+    on and a temperature has been made, and whether it would be rejected is
+    not known.
+- Reasoning summaries. `reasoning.summary` takes `auto`, `concise` or
+  `detailed`, and `auto` gives the most detailed one the model has. The summary
+  is in the `summary` list of the `reasoning` item, and only if it was asked
+  for.
+  - The reasoning guide says: "Before using summarizers with our latest
+    reasoning models, you may need to complete organization verification".
+  - GPT-5.6 Luna's model page does not say whether it supports summaries, and
+    the docs do not say what a request from an organisation that is not
+    verified gets back.
+  - The pilot's fallback, if `summary` is rejected for that reason, is the same
+    block without `summary`.
+- With `store: false` a `reasoning` item carries `encrypted_content` by
+  default. The client reads the summary and the content text of the item, and
+  nothing else of it.
+- The reasoning guide recommends leaving at least 25,000 tokens for reasoning
+  and output "when you start experimenting". The pilot's agent blocks have
+  16,000.
+- GPT-5.6 has `reasoning.mode`, `standard` by default, and `reasoning.context`,
+  `all_turns` by default. The second matters only when earlier reasoning items
+  are sent back, and the harness sends none.
+
+Featherless:
+
+- Thinking is off on Gemma 4 unless a request asks for it. The page on
+  `chat_template_kwargs` has a table of defaults by model family: for Gemma 4
+  the key is `enable_thinking` and its value, if the key is left out, is false.
+  - `enable_thinking`, `thinking` and `do_reasoning` are one switch under three
+    names. If a request sends more than one and they disagree, false wins.
+  - Seen in the files of slice 7, which sent no such key: `reasoning_active`
+    is null on all 1,360 Gemma calls, because no reasoning count is reported.
+    In `runs/sanity-hint4-gemma-31a322ed.jsonl` a reply has 3.4 to 4.3
+    characters of visible text per output token, by role, so the output tokens
+    are the visible text.
+- `google/gemma-4-31B-it` has a context of 256k on its model page. The Basic and
+  Premium plans cap the context at 32K.
+- It costs 2 concurrent units per request, as every model above 16B and up to
+  35B does. A request that would take the units in use above the plan's budget
+  gets a 429.
+  - So N runs in parallel on this model need a budget of 2N units. The Basic
+    plan has 2 and the Premium plan 4.
+  - The client retries a 429 that does not speak of credit (section 8.4).
 
 ### 8.3 The real clients
 
