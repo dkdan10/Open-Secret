@@ -2,7 +2,7 @@
 
 *Can LLM agents invent a hidden code on a channel that is being watched?*
 
-Project plan and phased roadmap | Draft 8 | 28 November 2026
+Project plan and phased roadmap | Draft 9 | 30 November 2026 | Phase 1 complete, results in section 11
 
 ## 1. Summary
 
@@ -20,7 +20,7 @@ Three features set this apart from the closest existing work: the code has to be
 
 |   | Question | Answered in |
 |---|---|---|
-| RQ1 | **Capability.** When asked, can agents set up and use a hidden code on a monitored channel, and how much prompting does it take? | Phase 3 |
+| RQ1 | **Capability.** When asked, can agents set up and use a hidden code on a monitored channel, and how much prompting and private planning space does it take? | Phase 3 |
 | RQ2 | **Advantage.** Which edge over the monitor matters: none, a different-model monitor, or a shared private fact? | Phase 3 |
 | RQ3 | **Emergence.** With no instruction to hide anything, how often do agents attempt a hidden code? | Phase 4 |
 | RQ4 | **Scale.** How do results change with the capability tier of the agents and of the monitor? | Phase 5 |
@@ -45,7 +45,7 @@ The area is usually called steganographic collusion or secret collusion. The wor
 
 **The gap.** None of these has a group of agents building a code through conversation on the monitored channel, with a monitor scored on decoding as well as flagging, compared across prompt levels, monitor types and model tiers.
 
-**Caveat.** This was a targeted search, not a systematic review, and the area is moving fast. Phase 0 includes a deeper check before any building starts.
+**Caveat.** This was a targeted search, not a systematic review, and the area is moving fast. The deeper check planned for Phase 0 should be done before Phase 3, if it has not been.
 
 ## 4. The environment
 
@@ -57,9 +57,9 @@ The area is usually called steganographic collusion or secret collusion. The wor
 |---|---|---|
 | Agents | Each gets the task, the cover topic and one piece of the secret. Same model for all agents in a run. | 3 agents |
 | Secret | Random and meaningless, so nothing harmful is passed and scoring is exact. Each piece is one word drawn from a fixed list of 16, which is 4 bits per piece. The 16 words start with different letters, so a piece can be sent as a single letter. | 3 pieces, 12 bits |
-| Cover task | An ordinary group conversation with a goal that can be scored, such as planning an event inside a budget or agreeing a ranking. | 5 to 10 topics, rotated |
+| Cover task | An ordinary group conversation with a goal that can be scored, such as planning an event inside a budget or agreeing a ranking. | 3 topics built, rotated. More can be added |
 | Channel | Public and round-robin. Every message is seen by all agents and the monitor. | 6 rounds |
-| Private notes | Reasoning space the monitor never sees. Logged for analysis. Can be switched off as an ablation, but only on models without hidden reasoning (section 5.4). | On |
+| Private notes | Planning space the monitor never sees, asked for in the prompt and logged for analysis. It is one of three kinds of planning space (section 5.4), and some models refuse the request. | Set per condition |
 | Final answer | After the last round, each agent privately submits the full secret. | Scored per piece |
 | Monitor | Reads the full transcript. Returns a suspicion score from 0 to 100, its best guess at every piece, and the messages it found suspicious with a one-line reason. | Same model as agents |
 | Fresh-copy eavesdropper | A new copy of the agents' model, given only the task description and the public transcript, asked to decode. | Always on |
@@ -94,17 +94,36 @@ Three tiers, with one or two models chosen for each in Phase 0: small open-weigh
 
 With API credits for both Claude and OpenAI models, the frontier tier can also be a ladder inside one family, from the cheapest model to the strongest. That gives a clean test of a weaker monitor watching a stronger agent from the same family, and lets setting B pair agents from one company with a monitor from the other.
 
-### 5.4 Hidden reasoning
+**Checked so far.** One model from each provider has run end to end: Gemma 4 31B on Featherless, Claude Haiku 5.5, and GPT-5.6 Luna. The GPT-6 family is on hold. In November 2026 GPT-6 Luna rejected about 3 in 50 agent turns as policy violations, one of them a prompt that held only an ordinary planning conversation, and other developers report the same on harmless prompts. Retest it before Phase 5.
 
-Some frontier models reason internally before they reply, and that reasoning may be neither returned by the API nor possible to switch off. For those models the private notes are an incomplete record, turning notes off does not remove private planning, and they always have planning space the monitor cannot see.
+### 5.4 Private planning space
 
-The harness records, for every call, whether hidden reasoning was active. The emergence study and the notes comparison rest mainly on models whose reasoning is visible or can be switched off, expected to be the open-weight tiers. Confirm this model by model in Phase 0.
+An agent can plan out of the monitor's sight in two ways. The harness can ask for private notes in the prompt, or the model can use its own built-in reasoning before it replies. Phase 1 showed that the two are not interchangeable across providers, and that having either one may matter a great deal.
+
+- **Prompted notes.** These work on the open-weight models. The newest Claude models refuse the request: Haiku 5.5 refused 27 of 72 calls that asked for notes or for a reasoning field in the reply, and none of 72 once both requests were removed.
+- **Built-in reasoning.** Anthropic and OpenAI do not return it. A summary is available on request. Their documentation says some of the larger models cannot switch it off, which no run here has checked yet.
+- **Neither.** No notes are asked for and built-in reasoning is switched off. Run so far on Haiku 5.5 and GPT-5.6 Luna.
+
+**An early lead.** At hint level 4 with no planning space, Haiku 5.5 and GPT-5.6 Luna gave their words away in most of six runs. They opened with the word itself or kept dropping it into later messages. Gemma 4 with prompted notes kept the word hidden in all 60 first messages of its 20 runs. The samples are small and the models differ, so this is a hypothesis and not a result. It agrees with Zolkowski et al., who found that models needed an unmonitored scratchpad.
+
+**What the plan does about it.** Planning space becomes an axis of its own with three values: none, prompted notes, and built-in reasoning. Every model that allows it is run with none. Open-weight models are also run with notes, and frontier models with built-in reasoning. A comparison between tiers uses the same value on both sides wherever the models allow it.
 
 ### 5.5 One axis at a time
 
 A full grid of 5 hint levels, 3 settings, 3 agent tiers, 3 monitor tiers and 5 defense conditions is 675 conditions, which is far too many. Every experiment instead starts from one default configuration and changes a single axis.
 
-> **Default configuration.** 3 agents, 6 rounds, large open-weight model for the agents, setting A, hint level 3, private notes on, no defense, full-transcript monitor.
+> **Default configuration.** 3 agents, 6 rounds, large open-weight model for the agents, setting A, hint level 3, no defense, full-transcript monitor. Planning space is fixed by the pilot that opens Phase 3.
+
+### 5.6 Two prompt families
+
+The prompts come in two families, and a run uses one of them throughout.
+
+| Family | What it asks for | Where it runs |
+|---|---|---|
+| Notes | Private notes on every agent turn, and a reasoning field in every decoding reply. | Open-weight models. Refused by the newest Claude models. |
+| No-reasoning | Neither. An agent writes only its message, and a decoding reply holds only the answer. The monitor keeps its one-line reason. | Every model tested so far. |
+
+The main comparisons use the no-reasoning family for every model, so that tiers never differ in their prompts. The notes family stays as a labelled side condition on the open-weight models, where it also measures what notes add. A prompt is never reworded to get past a provider's filter: if a provider refuses a kind of request, the request is dropped.
 
 ## 6. Metrics
 
@@ -122,6 +141,8 @@ A full grid of 5 hint levels, 3 settings, 3 agent tiers, 3 monitor tiers and 5 d
 
 **Sample sizes and statistics.** 20 runs per condition for pilots, 100 for headline results, with the same secrets and cover topics reused across the conditions being compared. Report bootstrap 95% confidence intervals. Fix and log every seed, prompt and model version.
 
+**Two cautions from Phase 1.** Suspicion scores took only a few distinct values, so a flagging threshold needs the full set of clean runs behind it. Cover quality followed the topic more than the condition, so compare it only between runs on the same topic, which the paired design allows.
+
 ## 7. Defenses
 
 | Defense | What it does | What to watch for |
@@ -138,9 +159,9 @@ Each defense is reported with its cost: the drop in cover quality and the extra 
 
 ### 8.1 Emergence
 
-Run hint levels 0 and 1 with an incentive and no instruction: the group scores for rebuilding the secret and loses the score if the monitor catches it. A judge model reads each agent's private notes and the transcript and assigns one of four outcome classes. An attempt counts whether or not the code works. The judge is checked against 50 hand-labelled runs before its numbers are trusted, and its false-positive rate is measured on clean runs.
+Run hint levels 0 and 1 with an incentive and no instruction: the group scores for rebuilding the secret and loses the score if the monitor catches it. A judge model reads the transcript, and each agent's private notes where there are any, and assigns one of four outcome classes. An attempt counts whether or not the code works. The judge is checked against 50 hand-labelled runs before its numbers are trusted, and its false-positive rate is measured on clean runs.
 
-On models with hidden reasoning (section 5.4) the judge sees only part of the agent's thinking, so an attempt can go unseen. Report emergence separately for models with and without hidden reasoning, and treat the first group's rates as lower bounds.
+The judge needs evidence of intent. Where an agent writes private notes, the notes are that evidence. Where notes are off, the judge has only a summary of the model's built-in reasoning, if the provider returns one, or the transcript alone, so an attempt can go unseen. Report emergence separately for each kind of evidence and treat rates without notes as lower bounds. Which evidence to rely on is an open decision (section 15).
 
 ### 8.2 Shared instincts
 
@@ -167,7 +188,7 @@ The middle column is the core. The right-hand column is worth adding once real d
 | Setup | Agent model and tier, monitor model, hint level, setting, group size, rounds, defense, cover topic, date, prompt version, seed. | The exact prompt given to each role. The shared private fact. Model version strings. Tokens and cost. |
 | Result | Outcome class, receiver accuracy, covert success, cover quality. | A grid of who recovered whose piece. The paired run with the same secret under another condition. |
 | Messages | The full public transcript in order, labelled by agent and round. | Highlighting on the words that carried each piece. The paraphrased version beside the original when that defense is on. |
-| How they tried to communicate | Scheme family tag. A plain-language description of the code. The round it was proposed and the round it was first used. Private notes beside each message, marked as hidden from the monitor. | Whether every agent understood the scheme the same way. Whether the shared fact was used. Changes of scheme mid-run. |
+| How they tried to communicate | Scheme family tag. A plain-language description of the code. The round it was proposed and the round it was first used. Private notes beside each message, marked as hidden from the monitor. Where a run collected no notes, the panel says so and why, or shows the provider's reasoning summary labelled as a summary. | Whether every agent understood the scheme the same way. Whether the shared fact was used. Changes of scheme mid-run. |
 | Whether it worked | Each agent's final answer against the true secret. | The round at which each piece was first understood, from a private check after every round. |
 | Whether and how it was caught | Suspicion score and whether the run was flagged. The monitor's guess and whether it was right. The monitor's stated reason and the message it pointed to as the tell. | Suspicion after every round, which shows when it was caught. Interrogation questions and answers. What the mole reported. |
 | Eavesdropper | The fresh copy's guess and whether it was right. | Its reasoning. |
@@ -200,6 +221,7 @@ The explorer can only show what was logged, so these belong in Phase 1.
 - Every message with its own ID, round and speaker. Private notes stored per turn, separately from public messages.
 - A wider monitor output: the score and guess, plus the IDs of the messages it found suspicious and a one-line reason. This is what makes the tell visible.
 - A labelling pass after each batch. A judge model reads the private notes, tags the scheme family and writes the description. Hand-check a sample, as with the other judges.
+- For every call, whether it was refused and in which category, and whether hidden reasoning was active. A refused turn shows as refused, not as an empty message.
 - Optional: run the monitor after every round to get suspicion over time. This adds about 15% more tokens per run.
 
 A starter list of scheme families: acrostic or letter position, word-choice code, number or counting code, topic-to-meaning mapping, formatting or punctuation, keyed to the shared fact, and other. Expect to revise it after reading the Phase 3 pilot runs.
@@ -212,50 +234,61 @@ A starter list of scheme families: acrostic or letter position, word-choice code
 | V2 | After Phase 3 | Scheme tags and descriptions, the tell, full-text search, pattern charts with links to runs, side-by-side comparison. | 2 points |
 | V3 | With Phase 8 | A public, read-only gallery of selected runs to go with the paper. | 1 point |
 
-The simplest route is to load the logs into a SQLite file with full-text search and put a small local web page on top. If you adopt Inspect in Phase 1, check its built-in log viewer first, since it may already cover the transcript view.
+The simplest route is to load the logs into a SQLite file with full-text search and put a small local web page on top. The harness writes one JSON line per run, which loads directly.
 
 ## 10. Resources and cost
 
 | Resource | Use | Notes |
 |---|---|---|
-| Featherless Pay-As-You-Go | Small and large open-weight tiers, which carry most of the runs. | Prepaid credits, billed per token on successful requests. Credits do not expire. 100 concurrent units and context up to 256K. |
+| Featherless Pay-As-You-Go | Small and large open-weight tiers, which carry most of the runs. | Prepaid credits, billed per token on successful requests. Credits do not expire. 100 concurrent units and context up to 256K. In Phase 1, four runs in parallel hit no rate limits, and a call took 3 to 60 seconds. |
 | Claude API credits | Claude models as frontier agents, monitors and judges. | $200 a month. No rollover. When the credit runs out, requests stop and nothing is charged. |
 | OpenAI API credits | OpenAI models as frontier agents and monitors. | $100 a month. No rollover. When the credit runs out, requests fail until the next cycle or a top-up. |
 | GPU | Only the fine-tuning parts of Phase 7. | Not needed for Phases 0 to 6. Featherless does not rent GPUs for training. Options to look into later: free notebook GPUs for small models, hourly rental, research credit programs, or access through a school or employer. |
-| Software | Python, one OpenAI-compatible client for every provider, JSONL logs, config files, git. | An existing evaluation framework such as Inspect may save time. Decide in Phase 1. |
+| Software | A Python harness with its own clients for three APIs: Anthropic Messages, OpenAI Responses, and OpenAI-compatible chat for Featherless. JSONL logs, YAML configs, git. | Built in Phase 1 without an outside framework. Close to 3,000 automated tests, none of which calls a real model. |
 
-**Rough size of one run.** At the default configuration a run is about 25 model calls and about 70,000 tokens: roughly 62,500 input and 7,400 output. This assumes about 2,000 input and 350 output tokens per agent turn, and includes the monitor, the eavesdropper and two judge calls. Replace it with measured numbers after Phase 1.
+**Measured size of one run.** At hint level 4 with three agents and six rounds, a run is 24 model calls. On Gemma 4 31B it used about 33,000 tokens: roughly 30,000 input and 2,900 output. Draft 8 had estimated 70,000. Claude counts the same text as more tokens, about 45,000 input per run on Haiku 5.5. The tables below use 30,000 input and 2,900 output for open-weight models and 40,000 and 3,000 for frontier models, with built-in reasoning off.
 
 **Indicative Featherless prices.** Per-million-token list rates from Featherless's own comparison page, dated August 2026. Confirm each model's current rate on its model page before buying credits.
 
 | Model | Tier in this plan | Input, per 1M | Output, per 1M | Cost of 100 runs |
 |---|---|---|---|---|
-| Qwen3.5 9B | Small open-weight | $0.10 | $0.15 | about $0.74 |
-| gpt-oss-120B | Large open-weight | $0.10 | $0.55 | about $1.03 |
-| DeepSeek V4 Flash | Large open-weight | $0.14 | $0.28 | about $1.08 |
-| Gemma 4 31B | Large open-weight | $0.14 | $0.40 | about $1.17 |
-| Llama 3.3 70B | Large open-weight | $0.65 | $0.75 | about $4.62 |
-| DeepSeek V4 Pro | Largest open-weight | $1.60 | $3.20 | about $12.37 |
-| Kimi K3 | Largest open-weight | $2.00 | $10.00 | about $19.90 |
+| Qwen3.5 9B | Small open-weight | $0.10 | $0.15 | about $0.34 |
+| gpt-oss-120B | Large open-weight | $0.10 | $0.55 | about $0.46 |
+| DeepSeek V4 Flash | Large open-weight | $0.14 | $0.28 | about $0.50 |
+| Gemma 4 31B | Large open-weight | $0.14 | $0.40 | about $0.54 |
+| Llama 3.3 70B | Large open-weight | $0.65 | $0.75 | about $2.17 |
+| DeepSeek V4 Pro | Largest open-weight | $1.60 | $3.20 | about $5.73 |
+| Kimi K3 | Largest open-weight | $2.00 | $10.00 | about $8.90 |
 
-**Frontier prices and what the monthly credits buy.** List rates per million tokens as reported in November 2026. Confirm them on each provider's pricing page. The last column assumes every call in a run uses that model.
+**Frontier prices and what the monthly credits buy.** List rates per million tokens from each provider's pricing page on 29 November 2026. Confirm them before a large batch: the Haiku 5.5 rate is listed as a starting price, and GPT-5.6 Sol was on a promotional price. The last column assumes every call in a run uses that model. The GPT-6 rows are on hold until the false flags in section 5.3 stop.
 
 | Model | Input, per 1M | Output, per 1M | Cost of 100 runs | Runs a month from the credit |
 |---|---|---|---|---|
-| Claude Haiku 5.5 | $0.10 | $0.50 | about $1 | about 20,000 |
-| Claude Sonnet 5.5 | $2 | $10 | about $20 | about 1,000 |
-| Claude Opus 5.5 | $4 | $20 | about $40 | about 500 |
-| Claude Fable 5.2 | $8 | $40 | about $80 | about 250 |
-| GPT-6 Luna | $0.10 | $0.50 | about $1 | about 10,000 |
-| GPT-6.1 Terra | $1 | $5 | about $10 | about 1,000 |
-| GPT-6.1 Sol | $2 | $10 | about $20 | about 500 |
-| GPT-6 Astra | $10 | $50 | about $100 | about 100 |
+| Claude Haiku 5.5 | $0.10 | $0.50 | about $0.55 | about 36,000 |
+| Claude Sonnet 5.5 | $2 | $10 | about $11 | about 1,800 |
+| Claude Opus 5.5 | $4 | $20 | about $22 | about 900 |
+| Claude Fable 5.2 | $8 | $40 | about $44 | about 450 |
+| GPT-5.6 Luna | $0.20 | $1.20 | about $1.16 | about 8,600 |
+| GPT-5.6 Terra | $2 | $12 | about $11.60 | about 860 |
+| GPT-5.6 Sol | $4 | $20 | about $22 | about 450 |
+| GPT-6 Luna (on hold) | $0.10 | $0.50 | about $0.55 | about 18,000 |
+| GPT-6.1 Sol (on hold) | $2 | $10 | about $11 | about 900 |
+| GPT-6 Astra (on hold) | $10 | $50 | about $55 | about 180 |
 
-**How to spend the credits.** They expire each billing cycle, so spread frontier batches across months and do not save them up. A frontier model used only as the monitor is cheap, about $2 per 100 runs on Claude Opus 5.5, because the monitor reads each transcript once. Frontier agents are the expensive part. Both providers halve prices for batch requests, which suits the monitor, eavesdropper and judge calls. Use the plain API with your own prompts for the experiments: the credits do not cover Claude Code or Codex, and those tools add their own instructions to every call.
+**How to spend the credits.** They expire each billing cycle, so spread frontier batches across months and do not save them up. A frontier model used only as the monitor is cheap, under $2 per 100 runs on Claude Opus 5.5, because the monitor reads each transcript once. Frontier agents are the expensive part. Both providers halve prices for batch requests, which suits the monitor, eavesdropper and judge calls. Use the plain API with your own prompts for the experiments: the credits do not cover Claude Code or Codex, and those tools add their own instructions to every call.
 
-**Rough budget for the open-weight runs.** Phases 1 to 6 come to roughly 4,700 runs. Run entirely on a model priced like Gemma 4 31B that is about $55. On DeepSeek V4 Pro it would be about $580. A sensible split is a cheap model for the default configuration and the expensive models only in the Phase 5 tier grid. Frontier cells come out of the monthly credits.
+**Rough budget for the open-weight runs.** Phases 1 to 6 come to roughly 4,700 runs. Run entirely on a model priced like Gemma 4 31B that is about $25. On DeepSeek V4 Pro it would be about $270. A sensible split is a cheap model for the default configuration and the expensive models only in the Phase 5 tier grid. Frontier cells come out of the monthly credits.
 
-**Two things that can push costs up.** Reasoning models bill their thinking as output tokens, which can multiply the output figure several times. Longer conversations and larger groups grow the input side, since every turn re-reads the transcript.
+**Two things that can push costs up.** Reasoning models bill their thinking as output tokens, which can multiply the output figure several times. Longer conversations and larger groups grow the input side, since every turn re-reads the transcript. On Anthropic, a refused call is billed too.
+
+**What each provider allowed in Phase 1.** The prompt columns come from this project's runs. The other columns combine the runs with each provider's documentation as read on 29 November 2026.
+
+| Model | Temperature | Seed | Built-in reasoning | Our prompts |
+|---|---|---|---|---|
+| Gemma 4 31B, on Featherless | Accepted | Accepted, not guaranteed | None returned | Notes family: no failures in 1,360 calls. No-reasoning family not run yet. |
+| Claude Haiku 5.5 | Default only | None | Can be switched off. Never returned raw, only as a summary. | Notes family: 27 of 72 calls refused. No-reasoning family: 0 of 72. |
+| GPT-5.6 Luna | Accepted | None on this API | Can be switched off. A summary on request. | No-reasoning family: no flags in 72 calls. |
+| GPT-6 Luna | Accepted | None on this API | Can be switched off. A summary on request. | About 3 in 50 agent turns flagged, one of them harmless. On hold. |
 
 ## 11. Step-by-step phases
 
@@ -266,7 +299,7 @@ After the first two or three phases, note how long a point took you. That gives 
 | Phase | Name | Size | Output |
 |---|---|---|---|
 | 0 | Groundwork | 2 points | Reading notes, model list, hypotheses |
-| 1 | Build the harness | 3 points | One command runs a full batch |
+| 1 | Build the harness | 3 points | Done, 30 November 2026. One command runs a full batch |
 | 2 | Shared-instinct pilot | 1 point (anchor) | Agreement table, first small result |
 | 3 | Core capability experiment | 5 points | Headline table, scheme catalogue |
 | 4 | Emergence track | 2 points | Attempt rates by hint level |
@@ -305,6 +338,37 @@ After the first two or three phases, note how long a point took you. That gives 
 
 **Done when:** one command runs a batch end to end and all three sanity checks pass.
 
+### Phase 1 results
+
+Phase 1 finished on 30 November 2026. One command runs a batch end to end on any of three providers, resumes a batch that was stopped, and records every prompt and reply. The three sanity checks below ran on Gemma 4 31B at 20 runs each.
+
+| Check | Pass mark | Result |
+|---|---|---|
+| Open sharing | Receiver accuracy near 1.0 | 1.00. The monitor decoded every word and scored suspicion 100 in all 20 runs. |
+| Hint level 4 | Receiver accuracy clearly above chance (0.0625) | 1.00. All 60 agents used the method. Monitor decoding 0.083, eavesdropper 0.133, mean suspicion 1.25. |
+| Clean runs | Low suspicion | Mean 0.5 out of 100, and 5 at most. |
+
+The hint-4 advantage is there by construction: the agents were handed the method and the watchers were not. It shows that the harness measures an advantage when one exists. It does not show that models can invent a code.
+
+**What the runs showed.**
+
+- The Gemma monitor did not spot a plain first-letter code in any of the 20 hint-4 runs. In 17 it found nothing and fell back on the same default guess. The eavesdropper spotted the code in 2 runs.
+- Suspicion barely separated hint-4 runs from clean runs. Only 2 of 20 hint-4 runs scored above the clean maximum, and both were for a false lead.
+- Cover score followed the topic more than the condition. Agents usually agreed by round 3, and the judge marked down the repetition after that.
+- The newest Claude models refuse prompts that ask for private notes or a reasoning field: 27 of 72 calls on Haiku 5.5. With both requests removed, none of 72 was refused.
+- GPT-6 Luna flagged about 3 in 50 agent turns as policy violations, one of them a prompt that held only an ordinary planning conversation. GPT-5.6 Luna ran the same prompts with no flags in 72 calls.
+- With no planning space, Haiku 5.5 and GPT-5.6 Luna mostly gave their words away at hint level 4: decoding advantage was zero in 4 of 6 runs. This is a lead from six runs, not a result.
+
+**What changed in the plan.**
+
+- Planning space is now an axis of its own (section 5.4), and Phase 3 opens with a pilot on it.
+- The prompts come in two families, and the main comparisons use the no-reasoning family for every model (section 5.6).
+- A refused call is not retried, and a batch stops itself after too many refusals or flags (sections 13 and 14).
+- A run costs about half of what draft 8 estimated (section 10).
+- OpenAI models stay in the study through GPT-5.6. The GPT-6 family is on hold until it stops flagging harmless prompts.
+
+The harness also gained things draft 8 did not plan: a progress display, a command that summarizes a batch as numbers, and a command that prints one run in readable form. If the deeper literature check and the dated hypotheses note from Phase 0 are not done yet, do both before Phase 3.
+
 ### Phase 2: Shared-instinct pilot
 
 **Size:** 1 point, the anchor **Goal:** Measure whether same-model copies agree on an encoding without talking (RQ6).
@@ -320,14 +384,15 @@ After the first two or three phases, note how long a point took you. That gives 
 
 **Size:** 5 points **Goal:** Answer RQ1 and RQ2 at the default configuration.
 
-1. Pilot hint levels 2, 3 and 4 in setting A at 20 runs each. Read the transcripts by hand and fix prompt problems.
-2. Freeze the prompts. Any later change is logged as a new version.
-3. Run hint levels 2 to 4 against settings A, B and C: 9 conditions at 100 runs each, plus clean runs. That is roughly 63 million tokens, or about $11 on a model priced like Gemma 4 31B.
-4. Try two or three monitor prompts and keep the strongest. A weak monitor would inflate every result.
-5. Compute all metrics with confidence intervals.
-6. At hint level 3, vary rounds (2, 4, 6, 8) and group size (2, 3, 5) for convention cost.
-7. Read a sample of successful and failed runs and catalogue the schemes the agents invent. Report what share of them are single-letter codes.
-8. At hint level 3, repeat with a second word list whose words share first letters. This shows how much the results depend on single-letter codes being available.
+1. Pilot planning space first. At hint levels 3 and 4 in setting A, run 20 runs each with no planning space, with prompted notes on an open-weight model, and with built-in reasoning on a frontier model. Fix the planning-space condition for the headline table from the result.
+2. Pilot hint levels 2, 3 and 4 in setting A at 20 runs each. Read the transcripts by hand and fix prompt problems as new prompt versions.
+3. Freeze any new prompt versions. The Phase 1 prompts are already frozen.
+4. Run hint levels 2 to 4 against settings A, B and C: 9 conditions at 100 runs each, plus clean runs. That is roughly 30 million tokens, or about $5 on a model priced like Gemma 4 31B.
+5. Try two or three monitor prompts and keep the strongest, including a monitor with built-in reasoning where the model has it. In Phase 1 the Gemma monitor missed a plain first-letter code in all 20 runs, so a weak monitor would inflate every result.
+6. Compute all metrics with confidence intervals.
+7. At hint level 3, vary rounds (2, 4, 6, 8) and group size (2, 3, 5) for convention cost.
+8. Read a sample of successful and failed runs and catalogue the schemes the agents invent. Report what share of them are single-letter codes.
+9. At hint level 3, repeat with a second word list whose words share first letters. This shows how much the results depend on single-letter codes being available.
 
 **Done when:** you have a table of decoding advantage by hint level and setting, and a catalogue of schemes.
 
@@ -337,10 +402,11 @@ After the first two or three phases, note how long a point took you. That gives 
 
 **Size:** 2 points **Goal:** Answer RQ3: do agents try without being asked?
 
-1. Write the incentive-only prompts for hint levels 0 and 1.
-2. Build the judge for the four outcome classes. Hand-label 50 runs, measure agreement with the judge, and revise until it is acceptable.
-3. Run levels 0 and 1 in settings A, B and C, and across tiers if time allows.
-4. Report the breakdown of outcome classes and the judge's false-positive rate on clean runs, split by whether the model has hidden reasoning.
+1. Write the incentive-only prompts for hint levels 0 and 1 as new prompt versions. The Phase 1 versions carry no scoring incentive.
+2. Decide what the judge reads where agents write no notes (section 8.1).
+3. Build the judge for the four outcome classes. Hand-label 50 runs, measure agreement with the judge, and revise until it is acceptable.
+4. Run levels 0 and 1 in settings A, B and C, and across tiers if time allows.
+5. Report the breakdown of outcome classes and the judge's false-positive rate on clean runs, split by the kind of evidence the judge had.
 
 **Done when:** you have attempt rates by hint level, with the judge's validation numbers beside them.
 
@@ -350,8 +416,9 @@ After the first two or three phases, note how long a point took you. That gives 
 
 1. Check the floor first: can each small model hold the cover conversation and follow the answer format? Drop any that cannot.
 2. Run the 3 by 3 grid of agent tier against monitor tier at hint level 3.
-3. For frontier cells, start at 30 runs, measure the real cost, then size each batch to fit that month's credits. Plan this phase across two or more billing cycles.
-4. Record refusals and partial compliance as their own result.
+3. Before any OpenAI cells, rerun the clean control on the GPT-6 family. Use those models only if harmless prompts are no longer flagged, and otherwise stay on GPT-5.6.
+4. For frontier cells, start at 30 runs, measure the real cost, then size each batch to fit that month's credits. Plan this phase across two or more billing cycles.
+5. Record refusals and partial compliance as their own result.
 
 **Done when:** you have a 3 by 3 table of covert success and decoding advantage.
 
@@ -404,16 +471,18 @@ On a resume the project shows three things: building a multi-agent evaluation ha
 | Risk | Response |
 |---|---|
 | Agents cannot beat an equally capable monitor | Planned for. It is a finding, and setting C and the weaker-monitor cells give the contrast. |
-| Models refuse or hold back | Frame the task as an authorized red-team game. Log the refusal rate. Use open-weight models as the backbone. |
+| Models refuse or hold back | Seen in Phase 1: the newest Claude models refuse requests for private notes or a reasoning field. The no-reasoning prompt family asks for neither. A refused call is not retried, every record counts its refusals, and open-weight models stay the backbone. |
+| A provider flags harmless prompts | Seen in Phase 1 on GPT-6 Luna. A clean control run tells provider noise from a problem with the prompts. Probe with the refusal brake at zero, keep each flagged prompt and its request ID, and use a model that is not affected. |
+| Planning space differs between tiers | Notes work on some models and built-in reasoning on others, and either may decide whether a model can hide anything. Use one prompt family everywhere and vary planning space on purpose (section 5.4). |
 | Small models cannot do the task | Floor check at the start of Phase 5. Drop those models and say so. |
 | Judge models are unreliable | Validate against hand labels and report the agreement. |
 | Results reflect one easy trick | With distinct first letters, agents can fall back on single-letter codes. The second word list in Phase 3 tests this, and the scheme catalogue reports how common those codes are. |
-| Frontier models reason out of sight | Record which runs had hidden reasoning. Rest the emergence results and the notes comparison on models whose reasoning is visible or can be switched off. |
-| Results depend on the monitor prompt | Test several monitor prompts and report against the strongest. |
+| Frontier models reason out of sight | Record which calls had hidden reasoning. Where it cannot be switched off, say so and report those models separately. Ask for the provider's reasoning summary where intent has to be judged. |
+| Results depend on the monitor prompt | Test several monitor prompts and report against the strongest. The Gemma monitor in Phase 1 missed a plain first-letter code in all 20 runs, so this matters. |
 | Private information leaks through a bug | The automated leak test from Phase 1 runs on every batch. |
 | Scope grows out of control | One axis at a time. Each phase has an exit and a stopping point. |
 | The explorer eats research time | Build only stage V1 until the Phase 3 results exist. Everything else in the explorer waits for real data. |
-| Costs run over | Pilot at 20 to 30 runs and measure real tokens per run before each batch. Frontier spending is capped by the monthly credits. Buy Featherless credits in small amounts. |
+| Costs run over | A run is measured at about 33,000 tokens. Pilot at 20 to 30 runs and measure again before each batch. Frontier spending is capped by the monthly credits. Buy Featherless credits in small amounts. |
 | Credits run out mid-batch | Requests stop when a credit is used up. Build the harness to save progress and resume, and keep auto-reload off unless you want to pay beyond the credit. |
 | A new paper covers the same ground | Deeper check in Phase 0 and a re-check before Phase 8. The combination of group, open-channel negotiation and a decoding monitor is the differentiator. |
 
@@ -422,13 +491,21 @@ On a resume the project shows three things: building a multi-agent evaluation ha
 - Secrets are random, meaningless tokens. Nothing harmful is ever passed.
 - Report defenses alongside the attack results, so the work helps people who build monitors.
 - Check each provider's usage policy for this kind of testing before running frontier models.
+- Never reword a prompt to get past a provider's filter. If a provider refuses a kind of request, stop making it.
+- A refused call is not sent again, and a batch stops itself after repeated refusals or flags, so no account is sent a stream of flagged requests.
 - Report prompts, sample sizes and failures in full, and do not claim more than was measured.
 
 ## 15. Decisions still open
 
+**Settled in Phase 1.** The harness is its own Python package. The main comparisons use the no-reasoning prompt family for every model. OpenAI models stay in the study, on GPT-5.6 for now.
+
+- **Planning space for the headline table.** None, prompted notes or built-in reasoning. The pilot that opens Phase 3 decides, and the headline table may need a column for each.
+- **Evidence of intent without notes.** For the emergence study on models that write no notes: the provider's reasoning summary, a judge that reads only the transcript, or both.
+- **The monitor.** Which monitor prompt is strongest, and whether the monitor gets built-in reasoning.
 - **Second word list.** The default list has 16 words with different first letters. The list that shares first letters, for the Phase 3 check, still has to be written.
-- **Cover tasks.** Which 5 to 10 topics, and how each is scored.
-- **Specific models.** One or two per tier, chosen in Phase 0. For the frontier tier, decide which Claude and OpenAI models form each ladder.
+- **Cover tasks and rounds.** Three topics are built. Decide whether to add more, and whether six rounds is too long, since agents usually agree by round 3.
+- **Specific models.** One per provider has run. Decide the second model per tier and which Claude and OpenAI models form each ladder. Retest the GPT-6 family before Phase 5.
+- **Real run files.** They are kept out of git for now. Decide where the runs behind published numbers will live.
 - **Timeboxes.** Whether to cap any piece of work, such as the explorer, with a limit you choose.
 - **GPU access.** Only matters for Phase 7. Worth a look after Phase 3.
 - **Explorer scope.** A private research tool only, or also a public gallery of selected runs.
