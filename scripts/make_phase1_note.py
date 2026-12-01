@@ -30,6 +30,7 @@ from opensecret.batch import batch_name
 from opensecret.config import Config, load_config
 from opensecret.prompts import load_templates
 from opensecret.records import Attempt, CallRecord, PromptRef, RunRecord, Scores
+from opensecret.remonitor import is_remonitor_file
 from opensecret.show import format_number
 from opensecret.summarize import read_records, render_summary
 
@@ -253,7 +254,14 @@ class Batch:
 
 
 def read_batches() -> dict[str, Batch]:
-    paths = sorted(path for path in RUNS.glob("*.jsonl") if not path.name.endswith(".errors.jsonl"))
+    """Every batch under `runs/`. An errors file is not a batch, and neither is
+    a file that a re-monitor wrote beside one (SPEC.md section 13): its lines
+    are verdicts on runs, and not runs."""
+    paths = sorted(
+        path
+        for path in RUNS.glob("*.jsonl")
+        if not path.name.endswith(".errors.jsonl") and not is_remonitor_file(path.name)
+    )
     return {batch.name: batch for batch in map(Batch, paths)}
 
 

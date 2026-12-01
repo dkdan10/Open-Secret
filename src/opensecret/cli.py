@@ -3,11 +3,20 @@
     python -m opensecret.cli run <config> --runs N [--concurrency K] [--dry-run]
                                  [--allow-paid --max-runs M] [--max-refusals R]
                                  [--no-progress]
+    python -m opensecret.cli remonitor <batch file> --monitor <monitor config>
+                                 [--runs N] [--concurrency K] [--dry-run]
+                                 [--runs-dir DIR] [--allow-paid --max-runs M]
+                                 [--max-refusals R] [--no-progress]
     python -m opensecret.cli show <file> <run_id>
     python -m opensecret.cli summarize <file> [--per-run]
 
 Paths in a config are relative to the working directory, so run the commands
 from the repo root.
+
+`remonitor` runs a new monitor over the finished runs of a batch file: one
+monitor call per run, and one line per run in a new file beside it. The batch
+file is only read. The guard, the brake, the progress display, resume and the
+errors file are those of `run`, through the same code.
 
 The paid-run guard: a config that names any provider but `fake` costs money to
 run. Such a command is refused unless it is given both `--allow-paid` and
@@ -31,7 +40,7 @@ call or builds a client, and neither changes the file.
 
 import argparse
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -42,13 +51,15 @@ from opensecret.batch import (
     RUNS_DIR,
     BatchPlan,
     BatchResult,
+    open_file,
     open_output,
     plan_batch,
     run_batch,
 )
-from opensecret.clients import build_clients
-from opensecret.config import load_config
+from opensecret.clients import Role, build_client, build_clients
+from opensecret.config import load_config, load_monitor_config
 from opensecret.progress import Progress
+from opensecret.remonitor import RemonitorPlan, plan_remonitor, run_remonitor
 from opensecret.show import find_record, render_run
 from opensecret.summarize import read_records, render_summary
 
@@ -59,6 +70,11 @@ OK = 0
 RUNS_FAILED = 1
 REFUSED = 2  # nothing was run: the command, the config or a file it names is wrong
 
+# What a command has worked out before it starts: the runs of a batch, or the
+# runs of a batch file that a new monitor is to read. The guard, the lines a
+# command prints and the progress display read the same few things of either.
+Plan = BatchPlan | RemonitorPlan
+
 
 def brake_line(max_refusals: int) -> str:
     """What the refusal brake of a command will do, in words."""
@@ -68,10 +84,10 @@ def brake_line(max_refusals: int) -> str:
     return f"the batch stops once more than {attempts} refused or flagged"
 
 
-def _counts(plan: BatchPlan) -> list[str]:
-    """The runs and the model calls of a plan, as the lines a command prints."""
+def _counts(plan: Plan) -> list[str]:
+    """What is left to do of a plan and the model calls it takes, as the lines
+    a command prints."""
     return [
-        f"runs asked for:      {plan.runs}",
         f"already finished:    {plan.finished}",
         f"runs to execute:     {len(plan.todo)}",
         f"model calls per run: {plan.calls_per_run}",
@@ -80,7 +96,7 @@ def _counts(plan: BatchPlan) -> list[str]:
     ]
 
 
-def _closing(plan: BatchPlan, max_refusals: int) -> list[str]:
+def _closing(plan: Plan, max_refusals: int) -> list[str]:
     """The last lines a command prints before it starts: its refusal brake, an
     unfinished line it will remove, and the paid providers it would call."""
     lines = [f"refusal brake:       {brake_line(max_refusals)} (--max-refusals {max_refusals})"]
@@ -102,9 +118,47 @@ def describe(plan: BatchPlan, max_refusals: int = DEFAULT_MAX_REFUSALS) -> str:
     lines = [
         f"batch:               {plan.name}",
         f"output:              {plan.path}",
+        f"runs asked for:      {plan.runs}",
         *_counts(plan),
         *_closing(plan, max_refusals),
     ]
+    return "\n".join(lines)
+
+
+def _indexes(indexes: Sequence[int]) -> str:
+    listed = ", ".join(str(index) for index in indexes)
+    return f"run {'index' if len(indexes) == 1 else 'indexes'} {listed}"
+
+
+def describe_remonitor(plan: RemonitorPlan, max_refusals: int = DEFAULT_MAX_REFUSALS) -> str:
+    """What a `remonitor` command will do, as the lines it prints before it starts."""
+    block = plan.config.monitor_model
+    if plan.asked is None:
+        asked = "every run of the source"
+    else:
+        asked = "run index 0" if plan.asked == 1 else f"run indexes 0 to {plan.asked - 1}"
+    lines = [
+        f"source:              {plan.source}",
+        f"monitor:             {plan.config.name} ({block.provider} {block.model}, "
+        f"{plan.template.path})",
+        f"output:              {plan.path}",
+        f"runs in the source:  {plan.in_source}",
+        f"runs to re-monitor:  {plan.runs} ({asked})",
+    ]
+    if plan.missing:
+        lines.append(f"not in the source:   {len(plan.missing)} ({_indexes(plan.missing)})")
+    lines += [
+        *_counts(plan),
+        # A plan exists only if this held for every run it is about.
+        f"prompt check:        the first monitor's prompt was rebuilt from each of the "
+        f"{plan.runs} records",
+        *_closing(plan, max_refusals),
+    ]
+    if plan.source_unfinished:
+        lines.append(
+            "note: the source file ends in an unfinished line. It is not a run: it is not "
+            "re-monitored, and it is left in the file."
+        )
     return "\n".join(lines)
 
 
@@ -112,7 +166,7 @@ class Refused(ValueError):
     """A `run` command that the paid-run guard or `--max-runs` does not let through."""
 
 
-def reasons_to_refuse(plan: BatchPlan, *, allow_paid: bool, max_runs: int | None) -> list[str]:
+def reasons_to_refuse(plan: Plan, *, allow_paid: bool, max_runs: int | None) -> list[str]:
     """Why a command may not make its calls (section 13). Empty if it may.
 
     A batch on a paid provider needs both `--allow-paid` and `--max-runs`.
@@ -141,7 +195,7 @@ def reasons_to_refuse(plan: BatchPlan, *, allow_paid: bool, max_runs: int | None
     return reasons
 
 
-def check_guard(plan: BatchPlan, *, allow_paid: bool, max_runs: int | None) -> None:
+def check_guard(plan: Plan, *, allow_paid: bool, max_runs: int | None) -> None:
     """Refuse a command that may not make its calls."""
     reasons = reasons_to_refuse(plan, allow_paid=allow_paid, max_runs=max_runs)
     if reasons:
@@ -151,7 +205,7 @@ def check_guard(plan: BatchPlan, *, allow_paid: bool, max_runs: int | None) -> N
         )
 
 
-def verdict(plan: BatchPlan, *, allow_paid: bool, max_runs: int | None) -> str | None:
+def verdict(plan: Plan, *, allow_paid: bool, max_runs: int | None) -> str | None:
     """What a dry run says of the same command without `--dry-run`: whether it
     would be refused. A dry run refuses nothing itself.
 
@@ -175,12 +229,13 @@ def _refuse(error: Exception) -> int:
     return REFUSED
 
 
-def _progress(plan: BatchPlan) -> Progress | None:
+def _progress(plan: Plan) -> Progress | None:
     """The progress display of a batch, on stderr (section 13). None if the
     process has no stderr to show it on.
 
     The runs that are already in the output file count as finished from the
     start, so the display is of the whole batch and not only of this command.
+    A re-monitor is shown under the name of its monitor config.
     """
     stream = sys.stderr
     if stream is None:
@@ -195,8 +250,25 @@ def _progress(plan: BatchPlan) -> Progress | None:
     )
 
 
-def _report(plan: BatchPlan, result: BatchResult) -> int:
-    """Print how a command's runs ended, and give its exit code."""
+# What a command says once its refusal brake has tripped: where the refused
+# attempts are, and what running the command again does with them.
+RUN_BRAKED = (
+    "The refused attempts of the failed runs are in the errors file, each with its "
+    "prompt. Running the command again runs those runs again, and sends the same "
+    "prompts again."
+)
+# A re-monitor is one call per run. So a run whose attempt was refused had no
+# call left to make: it is whole, and it is written with its refused attempt.
+REMONITOR_BRAKED = (
+    "A refused attempt is in the output file, in the line of its run, with its prompt. "
+    "That run is finished: running the command again does not send its prompt again. "
+    "It goes on with the runs that were not started, and with any run in the errors file."
+)
+
+
+def _report(plan: Plan, result: BatchResult, braked: str = RUN_BRAKED) -> int:
+    """Print how a command's runs ended, and give its exit code. `braked` is
+    printed if the refusal brake tripped."""
     print(f"runs written:        {result.written}")
     print(f"runs failed:         {result.failed}")
     if result.refused:
@@ -208,13 +280,38 @@ def _report(plan: BatchPlan, result: BatchResult) -> int:
         print(f"errors:              {plan.errors_path}")
         print("The failed runs are not in the output file. Run the command again to retry them.")
     if result.braked:
-        print(
-            "The refused attempts of the failed runs are in the errors file, each with its "
-            "prompt. Running the command again runs those runs again, and sends the same "
-            "prompts again."
-        )
+        print(braked)
     # A batch that was stopped has not run to its end, also when no run died to stop it.
     return RUNS_FAILED if result.failed or result.stopped is not None else OK
+
+
+def _carry_out(
+    args: argparse.Namespace,
+    plan: Plan,
+    described: str,
+    execute: Callable[[Progress | None], BatchResult],
+    braked: str = RUN_BRAKED,
+) -> int:
+    """Print what a command will do and do it, unless it is a dry run.
+
+    `execute` makes the calls of the plan. It is handed the progress display,
+    or None if there is none. `braked` is what the command says if its refusal
+    brake tripped.
+    """
+    print(described)
+    if args.dry_run:
+        would = verdict(plan, allow_paid=args.allow_paid, max_runs=args.max_runs)
+        if would is not None:
+            print(would)
+        print("dry run: nothing was run and no model call was made")
+        return OK
+    progress = None if args.no_progress else _progress(plan)
+    # The display is closed on every way out of the batch, a fault and Ctrl-C
+    # among them: its timer is stopped and its line is cleared before anything
+    # else is printed.
+    with progress if progress is not None else nullcontext():
+        result = execute(progress)
+    return _report(plan, result, braked)
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -233,26 +330,51 @@ def _run(args: argparse.Namespace) -> int:
             open_output(plan)  # somewhere to write, before any model call
     except (ValueError, OSError, yaml.YAMLError) as error:
         return _refuse(error)
-    print(describe(plan, args.max_refusals))
-    if args.dry_run:
-        would = verdict(plan, allow_paid=args.allow_paid, max_runs=args.max_runs)
-        if would is not None:
-            print(would)
-        print("dry run: nothing was run and no model call was made")
-        return OK
-    progress = None if args.no_progress else _progress(plan)
-    # The display is closed on every way out of the batch, a fault and Ctrl-C
-    # among them: its timer is stopped and its line is cleared before anything
-    # else is printed.
-    with progress if progress is not None else nullcontext():
-        result = run_batch(
+    return _carry_out(
+        args,
+        plan,
+        describe(plan, args.max_refusals),
+        lambda progress: run_batch(
             plan,
             concurrency=args.concurrency,
             clients=clients,
             observer=progress,
             max_refusals=args.max_refusals,
+        ),
+    )
+
+
+def _remonitor(args: argparse.Namespace) -> int:
+    # As for `run`: everything that can be wrong with the inputs is found here,
+    # before the first call. The source file, the templates and every prompt
+    # the command will send are read and built in the plan.
+    try:
+        config = load_monitor_config(args.monitor)
+        plan = plan_remonitor(
+            config, args.file, runs=args.runs, root=Path("."), runs_dir=args.runs_dir
         )
-    return _report(plan, result)
+        client = None
+        if not args.dry_run:
+            check_guard(plan, allow_paid=args.allow_paid, max_runs=args.max_runs)
+            # The guard has passed, so the client of a paid provider may be built.
+            # This is where a missing API key is found, before any call.
+            client = build_client(config.monitor_model, Role.MONITOR, allow_paid=True)
+            open_file(plan.path)  # somewhere to write, before any model call
+    except (ValueError, OSError, yaml.YAMLError) as error:
+        return _refuse(error)
+    return _carry_out(
+        args,
+        plan,
+        describe_remonitor(plan, args.max_refusals),
+        lambda progress: run_remonitor(
+            plan,
+            concurrency=args.concurrency,
+            client=client,
+            observer=progress,
+            max_refusals=args.max_refusals,
+        ),
+        braked=REMONITOR_BRAKED,
+    )
 
 
 def _show(args: argparse.Namespace) -> int:
@@ -287,6 +409,43 @@ def _at_least_zero(text: str) -> int:
     return number
 
 
+def _batch_flags(
+    command: argparse.ArgumentParser, *, runs_dir: str | None, runs_dir_help: str
+) -> None:
+    """The flags that `run` and `remonitor` share, with the same meaning in both."""
+    command.add_argument(
+        "--concurrency", type=_at_least_one, default=1, metavar="K", help="runs in parallel"
+    )
+    command.add_argument(
+        "--dry-run", action="store_true", help="print the runs and model calls, and make none"
+    )
+    command.add_argument("--runs-dir", default=runs_dir, metavar="DIR", help=runs_dir_help)
+    command.add_argument(
+        "--allow-paid",
+        action="store_true",
+        help="allow calls to a paid provider: any provider but `fake`. Needs --max-runs too",
+    )
+    command.add_argument(
+        "--max-runs",
+        type=_at_least_one,
+        metavar="M",
+        help="refuse the command if it would execute more than M runs. Nothing is trimmed",
+    )
+    command.add_argument(
+        "--max-refusals",
+        type=_at_least_zero,
+        default=DEFAULT_MAX_REFUSALS,
+        metavar="R",
+        help="stop the batch once more than R attempts were refused or flagged by a provider "
+        f"(default: {DEFAULT_MAX_REFUSALS}). 0 stops it at the first",
+    )
+    command.add_argument(
+        "--no-progress",
+        action="store_true",
+        help="show no progress on stderr while the batch runs",
+    )
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m opensecret.cli")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -296,43 +455,28 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--runs", type=_at_least_one, required=True, metavar="N", help="the size of the batch"
     )
-    run.add_argument(
-        "--concurrency", type=_at_least_one, default=1, metavar="K", help="runs in parallel"
-    )
-    run.add_argument(
-        "--dry-run", action="store_true", help="print the runs and model calls, and make none"
-    )
-    run.add_argument(
-        "--runs-dir",
-        default=RUNS_DIR,
-        metavar="DIR",
-        help=f"where output goes (default: {RUNS_DIR})",
-    )
-    run.add_argument(
-        "--allow-paid",
-        action="store_true",
-        help="allow calls to a paid provider: any provider but `fake`. Needs --max-runs too",
-    )
-    run.add_argument(
-        "--max-runs",
-        type=_at_least_one,
-        metavar="M",
-        help="refuse the command if it would execute more than M runs. Nothing is trimmed",
-    )
-    run.add_argument(
-        "--max-refusals",
-        type=_at_least_zero,
-        default=DEFAULT_MAX_REFUSALS,
-        metavar="R",
-        help="stop the batch once more than R attempts were refused or flagged by a provider "
-        f"(default: {DEFAULT_MAX_REFUSALS}). 0 stops it at the first",
-    )
-    run.add_argument(
-        "--no-progress",
-        action="store_true",
-        help="show no progress on stderr while the batch runs",
-    )
+    _batch_flags(run, runs_dir=RUNS_DIR, runs_dir_help=f"where output goes (default: {RUNS_DIR})")
     run.set_defaults(handler=_run)
+
+    remonitor = commands.add_parser(
+        "remonitor", help="run a new monitor over the finished runs of a batch file"
+    )
+    remonitor.add_argument("file", help="a batch file, runs/<batch>.jsonl. It is only read")
+    remonitor.add_argument(
+        "--monitor", required=True, metavar="CONFIG", help="the YAML config of the monitor"
+    )
+    remonitor.add_argument(
+        "--runs",
+        type=_at_least_one,
+        metavar="N",
+        help="re-monitor run indexes 0 to N-1 only (default: every run of the file)",
+    )
+    _batch_flags(
+        remonitor,
+        runs_dir=None,
+        runs_dir_help="where output goes (default: the directory of the batch file)",
+    )
+    remonitor.set_defaults(handler=_remonitor)
 
     show = commands.add_parser("show", help="print one run in readable form")
     show.add_argument("file", help="an output file, runs/<batch>.jsonl")
