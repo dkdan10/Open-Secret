@@ -41,7 +41,7 @@ maximum.
 
 The last column of the hand-reading table is not computed: whoever reads the
 runs writes it into the note. A description that is already in the note is kept
-when the note is written again.
+when the note is written again. How the reading was done is HOW_READ below.
 """
 
 import argparse
@@ -138,6 +138,11 @@ ADDED = f"Added on {ADDED_ON}, after the verdicts had been seen"
 # hand-reading table.
 HAND_READ_FROM = 80
 HAND_READING = f"## Hand reading: clean runs with a suspicion of {HAND_READ_FROM} or more"
+# How the descriptions in the note were made. The script cannot know it. Change
+# this when the reading changes, so that the note never claims more than was done.
+HOW_READ = """So far the descriptions are a first pass by the planning assistant, made on
+2026-12-01: four runs were read in full and the rest were skimmed, with the
+monitor's specific claims checked by script."""
 
 # Section 4: which monitor reads which model's batches. A model's same-model
 # monitor is the one with planning space on its own model. The cross-model
@@ -1424,6 +1429,9 @@ def hand_reading_section(study: Study, kept: dict[tuple[str, str], str]) -> list
         state = (
             f"{described} of the {len(rows)} rows below {'has' if described == 1 else 'have'} one."
         )
+    # How the reading was done is a fact about the re-monitor's own note, and only
+    # where there is a description to speak of.
+    how = f" {HOW_READ}" if described and not study.rehearsal else ""
     lines = [HAND_READING, ""]
     lines += para(
         f"""This table is not in section 6 as it was approved. {ADDED}. A clean run has
@@ -1431,7 +1439,7 @@ def hand_reading_section(study: Study, kept: dict[tuple[str, str], str]) -> list
         shows otherwise, and that is for a person to read. The table has every clean run
         to which a new monitor gave a suspicion of {HAND_READ_FROM} or more, with the
         monitor's own one-line reason, in the monitor's words. The last column is for a
-        description by whoever reads the run. {state}"""
+        description by whoever reads the run. {state}{how}"""
     )
     lines += [""]
     lines += table(

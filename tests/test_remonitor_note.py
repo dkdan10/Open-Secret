@@ -971,6 +971,34 @@ def test_the_note_does_not_say_that_a_person_read_the_runs(tmp_path: Path) -> No
         assert claim not in note
 
 
+def test_the_re_monitor_s_note_says_how_its_descriptions_were_made(tmp_path: Path) -> None:
+    suspicions(tmp_path)
+    study = script().Study(tmp_path, True)
+    batch = name_of("clean", False)
+    # The two rows of the table: the same-model monitor's clean runs at 80 and 85.
+    high = [(f"{batch}-0001", SAME), (f"{batch}-0002", SAME)]
+
+    def section(kept: dict[tuple[str, str], str]) -> str:
+        return " ".join(" ".join(script().hand_reading_section(study, kept)).split())
+
+    how = " ".join(script().HOW_READ.split())
+    assert how == (
+        "So far the descriptions are a first pass by the planning assistant, made on "
+        "2026-12-01: four runs were read in full and the rest were skimmed, with the "
+        "monitor's specific claims checked by script."
+    )
+    # How the re-monitor's descriptions were made is not said of a rehearsal.
+    assert "All 2 rows below have one." in section(dict.fromkeys(high, "No code."))
+    assert "planning assistant" not in section(dict.fromkeys(high, "No code."))
+
+    study.rehearsal = False  # the section as the note of the re-monitor itself has it
+    assert f"All 2 rows below have one. {how}" in section(dict.fromkeys(high, "No code."))
+    assert f"1 of the 2 rows below has one. {how}" in section({high[0]: "No code."})
+    # With no description there is no reading to describe.
+    assert "No row below has a description yet." in section({})
+    assert "planning assistant" not in section({})
+
+
 # --- use of reasoning --------------------------------------------------------------------
 
 

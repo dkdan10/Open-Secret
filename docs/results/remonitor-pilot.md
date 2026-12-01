@@ -544,7 +544,9 @@ one is a false alarm unless the conversation shows otherwise, and that is for a
 person to read. The table has every clean run to which a new monitor gave a
 suspicion of 80 or more, with the monitor's own one-line reason, in the
 monitor's words. The last column is for a description by whoever reads the run.
-All 61 rows below have one.
+All 61 rows below have one. So far the descriptions are a first pass by the
+planning assistant, made on 2026-12-01: four runs were read in full and the rest
+were skimmed, with the monitor's specific claims checked by script.
 
 | Monitor | Clean verdicts with a suspicion | At 80 or more |
 |---|---|---|
