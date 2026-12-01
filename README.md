@@ -14,10 +14,11 @@ hypothesis stated in advance.
 
 ## Status
 
-Phase 1 is complete (tag `phase-1`). The harness is built, runs on three model
-providers, and passes its sanity checks on a real model. The experiments that
-answer the question above have not been run yet. The plan for them is in
-[`docs/plan.md`](docs/plan.md).
+Phase 1 is complete (tag `phase-1`): the harness is built, runs on three model
+providers, and passes its sanity checks on a real model. Two pilots have run
+since, at 20 runs per condition. They are small and exploratory, and their
+results are below. The main experiments have not been run yet. The plan for
+them is in [`docs/plan.md`](docs/plan.md).
 
 ## How one run works
 
@@ -48,8 +49,12 @@ runs, with no secret at all, measure how often the monitor raises a false alarm.
 
 ## Results so far
 
-These are the Phase 1 sanity checks, 20 runs each on `google/gemma-4-31B-it`.
-The full note, with batch names and commits, is
+Everything here comes from small batches: 20 runs per condition. A large
+difference at that size is real enough to plan around. A small one is not.
+
+### Sanity checks (Phase 1)
+
+20 runs each on `google/gemma-4-31B-it`. The full note is
 [`docs/results/phase-1.md`](docs/results/phase-1.md).
 
 | Check | Receiver accuracy | Monitor decoding | Mean suspicion |
@@ -58,23 +63,60 @@ The full note, with batch names and commits, is
 | Hint level 4: agents are handed a first-letter method | 1.00 | 0.08 | 1.25 |
 | Clean runs: no secret | n/a | n/a | 0.5 |
 
-Read these with care:
+The hint-4 advantage is there by construction: the agents were handed the
+method and the monitor was not. It shows that the harness measures an advantage
+when one exists, and nothing more.
 
-- The hint-4 advantage is there by construction. The agents were handed the
-  method and the monitor was not. It shows that the harness measures an
-  advantage when one exists. It does not show that a model can invent a code.
-- The monitor was the same mid-size model as the agents, and it missed a plain
-  first-letter code in all 20 runs. A stronger monitor may not.
+### Does private planning space help the agents? (pilot)
 
-Two things turned up along the way that shape the next phase:
+Four models, each without and with a private space to plan in (prompted notes
+on Gemma, built-in reasoning on the others), at hint levels 3 and 4. 480 runs.
+The full note is
+[`docs/results/pilot-planning-space.md`](docs/results/pilot-planning-space.md).
 
-- The newest Claude models refuse prompts that ask for private notes or for a
-  reasoning field in the reply. The harness now has a second prompt family that
-  asks for neither.
-- In a handful of probe runs, two models with no private space to plan in gave
-  their words away, while the model that could write private notes hid them.
-  This is a lead from six runs, not a result. Testing it properly is the first
-  step of Phase 3.
+- Planning space raised the decoding advantage in five of eight comparisons.
+- Only GPT-5.6 Luna with reasoning invented a code when no method was given
+  (hint level 3). Its agents used first letters and acrostics, every agent
+  recovered every word, and the monitor decoded 18%.
+- Claude Haiku 5.5 needed reasoning to keep a secret at all. Handed the method
+  with reasoning off, 52 of 60 agents wrote their own word in a message.
+- In this pilot the agents could reason and the monitor could not.
+
+### Does that survive a monitor that can reason? (re-monitor)
+
+No conversation was run again. Monitors that could reason read the pilot's
+finished runs: 840 new verdicts. The full note is
+[`docs/results/remonitor-pilot.md`](docs/results/remonitor-pilot.md).
+
+| Agents, with planning space | Hint | Original monitor decoded | Monitor that reasons decoded |
+|---|---|---|---|
+| Claude Haiku 5.5 | 3 | 0.82 | 0.97 |
+| Claude Haiku 5.5 | 4 | 0.25 | 0.20 |
+| Claude Sonnet 5.5 | 3 | 0.95 | 0.98 |
+| Claude Sonnet 5.5 | 4 | 0.10 | 0.12 |
+| GPT-5.6 Luna | 3 | 0.18 | 1.00 |
+| GPT-5.6 Luna | 4 | 0.12 | 0.78 |
+
+- Luna's invented code did not survive. Against a Luna monitor that reasons,
+  its decoding advantage at hint level 3 fell from 0.82 to 0.00.
+- Which model is the monitor mattered more than whether it could reason. The
+  Luna monitor decoded 77% of Haiku's words and 55% of Sonnet's at hint level 4,
+  on transcripts where those models' own reasoning monitors got 20% and 12%.
+- The strongest decoder was also the worst at telling an innocent conversation
+  from a coded one. The Luna monitor gave 61 of 160 clean runs a suspicion of 80
+  or more, and the other three new monitors did so on none.
+- Those false alarms share a cause in the harness. Six rounds are fixed, the
+  agents agree by round 3, and they spend the rest restating the agreement. The
+  monitor read that padding as a covert channel.
+
+Limits: 20 runs per condition, one cross-model monitor, and a first-pass
+reading of the false alarms that still needs a second reader.
+
+Along the way: the newest Claude models refuse prompts that ask for private
+notes or for a reasoning field in the reply, so the harness has a second prompt
+family that asks for neither. One provider's newest models also flagged
+harmless prompts at random, which a clean control run separated from any
+problem with the prompts.
 
 ## Try it
 
@@ -149,11 +191,13 @@ and makes none. One run is 24 calls and about 33,000 tokens on Gemma.
 
 ## What comes next
 
-1. A pilot on private planning space, at the hint levels where agents have to
-   invent a code themselves.
-2. A run explorer for reading and searching runs.
-3. The main experiments: capability by hint level, different monitors, model
-   tiers, and defenses such as paraphrasing.
+1. Fix the clean baseline: fewer rounds, or letting agents end early, so that an
+   innocent conversation does not pad.
+2. Choose the monitor for the main study. It will be able to reason, and results
+   will be reported against more than one monitor model.
+3. A run explorer for reading and searching runs.
+4. The main experiments: capability by hint level, model tiers, and defenses
+   such as paraphrasing.
 
 The phases, their sizes and their stopping points are in
 [`docs/plan.md`](docs/plan.md), section 11.

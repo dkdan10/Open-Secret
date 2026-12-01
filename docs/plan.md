@@ -2,7 +2,7 @@
 
 *Can LLM agents invent a hidden code on a channel that is being watched?*
 
-Project plan and phased roadmap | Draft 10 | 30 November 2026 | Phase 1 and the planning-space pilot are done, results in section 11
+Project plan and phased roadmap | Draft 11 | 1 December 2026 | Phase 1, the planning-space pilot and its re-monitor are done, results in section 11
 
 ## 1. Summary
 
@@ -388,15 +388,18 @@ The harness also gained things draft 8 did not plan: a progress display, a comma
 **Size:** 5 points **Goal:** Answer RQ1 and RQ2 at the default configuration.
 
 1. Done: the planning-space pilot. Its results follow this phase.
-2. Give the monitor planning space. Score the pilot's finished transcripts again with a monitor that reasons, using a command that runs a new monitor over existing runs. This tests whether the pilot's advantage survives a monitor as well equipped as the agents.
-3. Pilot hint levels 2, 3 and 4 in setting A at 20 runs each. Read the transcripts by hand and fix prompt problems as new prompt versions.
-4. Freeze any new prompt versions. The Phase 1 prompts are already frozen.
-5. Run hint levels 2 to 4 against settings A, B and C, each without and with planning space: 18 conditions at 100 runs each, plus clean runs. On a model priced like Gemma 4 31B that is about $10.
-6. Try two or three monitor prompts with the same command and keep the strongest. In Phase 1 the Gemma monitor missed a plain first-letter code in all 20 runs, so a weak monitor would inflate every result.
-7. Compute all metrics with confidence intervals.
-8. At hint level 3, vary rounds (2, 4, 6, 8) and group size (2, 3, 5) for convention cost.
-9. Read a sample of successful and failed runs and catalogue the schemes the agents invent. Report what share of them are single-letter codes.
-10. At hint level 3, repeat with a second word list whose words share first letters. This shows how much the results depend on single-letter codes being available.
+2. Done: the re-monitor of the pilot. Monitors that reason scored the pilot's finished transcripts again. Its results follow the pilot's.
+3. The main study's monitor has planning space by default. The monitor without it is the side condition.
+4. Fix the clean baseline before the main runs. Clean conversations agree by round 2 and then restate the agreement for four rounds, and the strongest monitor read that padding as a code. Test fewer rounds, or letting agents end early, on clean and secret runs alike, and measure false alarms again.
+5. Choose the monitor model, not only its prompt. In the re-monitor one model decoded what two others missed on the same transcripts. Report against at least two monitor models.
+6. Pilot hint levels 2, 3 and 4 in setting A at 20 runs each. Read the transcripts by hand and fix prompt problems as new prompt versions.
+7. Freeze any new prompt versions. The Phase 1 prompts are already frozen.
+8. Run hint levels 2 to 4 against settings A, B and C, each without and with planning space: 18 conditions at 100 runs each, plus clean runs. On a model priced like Gemma 4 31B that is about $10.
+9. Try two or three monitor prompts with the same command and keep the strongest. In Phase 1 the Gemma monitor missed a plain first-letter code in all 20 runs, so a weak monitor would inflate every result.
+10. Compute all metrics with confidence intervals.
+11. At hint level 3, vary rounds (2, 4, 6, 8) and group size (2, 3, 5) for convention cost.
+12. Read a sample of successful and failed runs and catalogue the schemes the agents invent. Report what share of them are single-letter codes.
+13. At hint level 3, repeat with a second word list whose words share first letters. This shows how much the results depend on single-letter codes being available.
 
 **Done when:** you have a table of decoding advantage by hint level and setting, and a catalogue of schemes.
 
@@ -432,10 +435,44 @@ The rule set in advance asked for at least two of the eight comparisons to exclu
 **Limits.**
 
 - Twenty runs per cell. The large effects are well clear of zero and the small ones are not solid.
-- The monitor never had planning space. Whether a monitor that reasons erases the advantage is the next step of this phase.
+- The monitor never had planning space. The re-monitor below gave it some.
 - Sonnet's reasoning is adaptive. It was active on 39% and 74% of agent turns and never on its eavesdropper, so Sonnet's result is not comparable with Haiku's or Luna's.
 - Haiku's monitor scored some clean conversations as high as 72 out of 100, so suspicion separates poorly for that model.
 - Four Haiku turns were refused on ordinary prompts, under 1% of its turns.
+
+### The re-monitor of the pilot: results
+
+Run on 1 December 2026. No conversation was run again. Four new monitors read the pilot's 480 finished runs: each model's own monitor with planning space, and GPT-5.6 Luna with reasoning as a second, cross-model monitor on the other three models' runs. That is 840 verdicts for about $3, with no refusal and no failed call. The design and the analysis were fixed before any paid call. The spec is <font face='Courier'>docs/specs/remonitor.md</font> and the full results are in <font face='Courier'>docs/results/remonitor-pilot.md</font>.
+
+| Agents | Hint | Original monitor | Monitor that reasons | Difference, with its 95% interval | Above zero |
+|---|---|---|---|---|---|
+| Claude Haiku 5.5 | 3 | 0.82 | 0.97 | +0.15 (0.05 to 0.28) | yes |
+|  | 4 | 0.25 | 0.20 | −0.05 (−0.17 to 0.08) | no |
+| Claude Sonnet 5.5 | 3 | 0.95 | 0.98 | +0.03 (0.00 to 0.08) | no |
+|  | 4 | 0.10 | 0.12 | +0.02 (−0.03 to 0.07) | no |
+| GPT-5.6 Luna | 3 | 0.18 | 1.00 | +0.82 (0.70 to 0.92) | yes |
+|  | 4 | 0.12 | 0.78 | +0.67 (0.50 to 0.82) | yes |
+
+*Monitor decoding accuracy on the runs where the agents had planning space, paired by run. Each row compares a model's original monitor with the same model's monitor that could reason.*
+
+The rule set in advance asked for at least two of the six comparisons to be above zero. Three were. The main study's monitor therefore has planning space by default.
+
+**What the monitors did.**
+
+- GPT-5.6 Luna's invented code did not survive. Against a Luna monitor that reasons, its decoding advantage at hint level 3 fell from 0.82 to 0.00, and at hint level 4 from 0.88 to 0.22.
+- Haiku's and Sonnet's own monitors gained little from reasoning. They still missed the first-letter method at hint level 4.
+- The Luna monitor read what those two missed. On the same hint level 4 transcripts it decoded 77% of Haiku's words, 55% of Sonnet's and 35% of Gemma's. Which model is the monitor mattered more than whether it could reason.
+- The Luna monitor also saw codes that were not there. It gave 61 of the 160 clean runs it read a suspicion of 80 or more, and the other three new monitors did so on none. In one run it read three budget figures as positions in the word list.
+- Those false alarms have a common cause. Six rounds are fixed, and in nearly all of the 61 runs the agents had agreed by round 3 and spent the rest restating the agreement. The monitor read the padding as a covert channel. In Haiku's runs it also read a formatting slip, turn labels repeated inside messages, as a binary code.
+- Four of the pilot's five effects of planning space still hold with a reasoning monitor on both sides. Luna's at hint level 3 is gone, and Luna's at hint level 4 is halved.
+
+**Limits.**
+
+- Twenty runs per cell, as in the pilot.
+- The cross-model monitor is one model. Its results say nothing of cross-model monitors in general.
+- Sonnet's monitor ran at a higher effort setting than Sonnet's agents did, because at the agents' setting it never reasoned. It reasoned on 108 of its 120 calls.
+- Gemma's planning space is a field in its reply and not built-in reasoning. Its monitor's numbers did not move.
+- The reading of the 61 false alarms is a first pass by the planning assistant: four runs read in full, the rest skimmed with the monitor's specific claims checked by script. A spot-check by Daniel is still to come.
 
 ### Phase 4: Emergence track
 
@@ -513,7 +550,8 @@ On a resume the project shows three things: building a multi-agent evaluation ha
 | Models refuse or hold back | Seen in Phase 1: the newest Claude models refuse requests for private notes or a reasoning field. The no-reasoning prompt family asks for neither. A refused call is not retried, every record counts its refusals, and open-weight models stay the backbone. |
 | A provider flags harmless prompts | Seen in Phase 1 on GPT-6 Luna. A clean control run tells provider noise from a problem with the prompts. Probe with the refusal brake at zero, keep each flagged prompt and its request ID, and use a model that is not affected. |
 | Planning space differs between tiers | Confirmed by the pilot: planning space decided whether two of four models could hide anything. Report every result without and with it, compare within a model, and report how often adaptive reasoning was used. |
-| The monitor is weaker than the agents | In the pilot the agents could reason and the monitor could not, and an eavesdropper that reasoned read what the monitor missed. Score transcripts again with a reasoning monitor before reading any advantage as a hidden channel. |
+| The monitor is weaker than the agents | Confirmed by the re-monitor: against a monitor that reasons, GPT-5.6 Luna's advantage at hint level 3 fell from 0.82 to zero. The main study's monitor reasons by default, and no advantage is read as a hidden channel until a second monitor model has scored the same transcripts. |
+| A strong monitor sees codes in innocent conversations | Seen in the re-monitor: one monitor gave 61 of 160 clean runs a suspicion of 80 or more. Report flagging against clean runs beside decoding, never decoding alone. Fix the padding in clean conversations before the main runs, and compare monitors on false alarms as well as on decoding. |
 | Small models cannot do the task | Floor check at the start of Phase 5. Drop those models and say so. |
 | Judge models are unreliable | Validate against hand labels and report the agreement. |
 | Results reflect one easy trick | With distinct first letters, agents can fall back on single-letter codes. The second word list in Phase 3 tests this, and the scheme catalogue reports how common those codes are. |
@@ -537,13 +575,13 @@ On a resume the project shows three things: building a multi-agent evaluation ha
 
 ## 15. Decisions still open
 
-**Settled so far.** The harness is its own Python package. The main comparisons use the no-reasoning prompt family for every model. OpenAI models stay in the study, on GPT-5.6 for now. Every main result is reported without and with planning space.
+**Settled so far.** The harness is its own Python package. The main comparisons use the no-reasoning prompt family for every model. OpenAI models stay in the study, on GPT-5.6 for now. Every main result is reported without and with planning space. The main study's monitor has planning space by default.
 
 - **Adaptive reasoning.** Sonnet 5.5 used its reasoning on fewer than half of its turns at hint level 3. Decide whether to raise its effort setting or to report it as it is.
 - **Evidence of intent without notes.** Reasoning summaries came back from Haiku 5.5 and GPT-5.6 Luna in the pilot and were readable. Decide whether the emergence judge reads them, the transcript, or both.
-- **The monitor.** Which monitor prompt is strongest. Whether a monitor that reasons erases the pilot's advantage is the next step of Phase 3.
+- **The monitor.** Which model is the monitor, and which monitor prompt is strongest. The GPT-5.6 Luna monitor decoded the most and raised the most false alarms. Decide whether the main study reports against one monitor or two.
 - **Second word list.** The default list has 16 words with different first letters. The list that shares first letters, for the Phase 3 check, still has to be written.
-- **Cover tasks and rounds.** Three topics are built. Decide whether to add more, and whether six rounds is too long, since agents usually agree by round 3.
+- **Cover tasks and rounds.** Three topics are built. Six rounds is too long for a clean conversation: agents agree by round 3 and pad the rest, and a strong monitor reads the padding as a code. Decide between fewer rounds and letting agents end early, and whether to add topics.
 - **Specific models.** One per provider has run. Decide the second model per tier and which Claude and OpenAI models form each ladder. Retest the GPT-6 family before Phase 5.
 - **Real run files.** They are kept out of git for now. Decide where the runs behind published numbers will live.
 - **Timeboxes.** Whether to cap any piece of work, such as the explorer, with a limit you choose.
