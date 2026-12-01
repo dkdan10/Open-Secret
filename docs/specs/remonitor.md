@@ -1,6 +1,12 @@
 # SPEC: a monitor that can reason, by re-monitoring finished runs
 
-Status: approved on 2026-11-30. Nothing here is built yet.
+Status: approved on 2026-11-30. Slice 1 of section 8 is built: the `remonitor`
+command and its tests, on the fake model. No paid call has been made. What was
+settled while building it is in `SPEC.md`, sections 5, 7, 9.2, 10.1, 12 and 13:
+where the output goes with `--runs-dir`, that no family rule applies, the
+prompt check before any call, and the refusal of a resume over a source line
+that changed. Slice 3 pairs verdicts with their source through
+`opensecret.remonitor.read_pairs`.
 
 This is step 2 of Phase 3 (`docs/plan.md` section 11). It follows the
 planning-space pilot: `docs/specs/pilot-planning-space.md` and
