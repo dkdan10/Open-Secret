@@ -818,7 +818,7 @@ def test_the_pilot_s_note_says_how_its_descriptions_were_made(tmp_path: Path) ->
     assert how == (
         "So far the descriptions are a first pass by the planning assistant, made from the "
         "opening messages of every run, the automatic checks and the evidence the monitor "
-        "quoted. A spot-check by Daniel is still to come."
+        "quoted."
     )
     # 3 runs in each of the 4 secret cells have a description, of the 5 rows each has.
     assert f"12 of the 20 rows below have one. {how}" in section(dict.fromkeys(run_ids, "A code."))

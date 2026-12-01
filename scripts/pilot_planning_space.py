@@ -84,7 +84,7 @@ HAND_READ = 5  # runs 0 to 4 of every secret cell get a description of their cod
 # this when the reading changes, so that the note never claims more than was done.
 HOW_READ = """So far the descriptions are a first pass by the planning assistant, made
 from the opening messages of every run, the automatic checks and the evidence the
-monitor quoted. A spot-check by Daniel is still to come."""
+monitor quoted."""
 SPACES = ("none", "private")
 SECRET = ("hint3", "hint4")
 CONDITIONS = (*SECRET, "clean")

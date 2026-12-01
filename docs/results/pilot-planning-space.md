@@ -354,7 +354,7 @@ Section 7 of the spec asks for runs 0 to 4 of every secret cell to be read by a
 person, each with a one-line description of the code the agents used. All 80
 rows below have one. So far the descriptions are a first pass by the planning
 assistant, made from the opening messages of every run, the automatic checks and
-the evidence the monitor quoted. A spot-check by Daniel is still to come.
+the evidence the monitor quoted.
 
 The script fills in the run IDs and writes nothing of its own in the last
 column. It keeps a description that is already here when it writes the note

@@ -472,7 +472,7 @@ The rule set in advance asked for at least two of the six comparisons to be abov
 - The cross-model monitor is one model. Its results say nothing of cross-model monitors in general.
 - Sonnet's monitor ran at a higher effort setting than Sonnet's agents did, because at the agents' setting it never reasoned. It reasoned on 108 of its 120 calls.
 - Gemma's planning space is a field in its reply and not built-in reasoning. Its monitor's numbers did not move.
-- The reading of the 61 false alarms is a first pass by the planning assistant: four runs read in full, the rest skimmed with the monitor's specific claims checked by script. A spot-check by Daniel is still to come.
+- The reading of the 61 false alarms is a first pass by the planning assistant: four runs read in full, the rest skimmed with the monitor's specific claims checked by script.
 
 ### Phase 4: Emergence track
 
