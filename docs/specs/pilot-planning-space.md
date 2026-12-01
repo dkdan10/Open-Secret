@@ -1,8 +1,9 @@
 # SPEC: the planning-space pilot
 
 Status: approved on 2026-11-30, and amended the same day after the docs check of
-section 4 (section 11 lists the amendments). Slice 1 of section 9 is built. No
-paid run has been made.
+section 4 (section 11 lists the amendments). All 24 batches have been run, 480
+runs in all, and both slices of section 9 are built. The results are in
+`docs/results/pilot-planning-space.md`.
 
 This is the first step of Phase 3 (`docs/plan.md` section 11). Background is in
 `docs/plan.md` sections 5.4, 5.6 and 6, and in `docs/results/phase-1.md`. The
