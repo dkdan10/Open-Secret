@@ -322,6 +322,22 @@ def calls_by_role(record: RunRecord) -> dict[str, list[CallRecord]]:
     }
 
 
+def call_counts(calls: Iterable[CallRecord]) -> RoleCount:
+    """The calls, the failed calls, the failed attempts and the refusals of a
+    set of calls, whatever made them: the calls of one role of a batch, or the
+    calls of a monitor that read finished runs again."""
+    found = list(calls)
+    attempts = [attempt for call in found for attempt in call.attempts]
+    failed = [attempt for attempt in attempts if attempt.error is not None]
+    return RoleCount(
+        calls=len(found),
+        failed_calls=sum(call.error is not None for call in found),
+        failed_attempts=len(failed),
+        cut_off=sum(attempt.stop_reason == STOP_MAX_TOKENS for attempt in failed),
+        refusals=Counter(attempt.refusal for attempt in failed if attempt.refusal is not None),
+    )
+
+
 def role_counts(records: Iterable[RunRecord]) -> dict[str, RoleCount]:
     """The calls, the failed calls, the failed attempts and the refusals of
     each role, over a set of runs. Counted from the call records themselves."""
@@ -329,33 +345,29 @@ def role_counts(records: Iterable[RunRecord]) -> dict[str, RoleCount]:
     for record in records:
         for role, found in calls_by_role(record).items():
             calls[role].extend(found)
-    counts = {}
-    for role, found in calls.items():
-        attempts = [attempt for call in found for attempt in call.attempts]
-        failed = [attempt for attempt in attempts if attempt.error is not None]
-        counts[role] = RoleCount(
-            calls=len(found),
-            failed_calls=sum(call.error is not None for call in found),
-            failed_attempts=len(failed),
-            cut_off=sum(attempt.stop_reason == STOP_MAX_TOKENS for attempt in failed),
-            refusals=Counter(attempt.refusal for attempt in failed if attempt.refusal is not None),
-        )
-    return counts
+    return {role: call_counts(found) for role, found in calls.items()}
+
+
+def failed_calls(calls: Iterable[CallRecord]) -> Share:
+    """How many calls failed or were refused: the call was left with an error,
+    or one of its attempts was refused."""
+    found = list(calls)
+    lost = sum(
+        call.error is not None or any(attempt.refusal is not None for attempt in call.attempts)
+        for call in found
+    )
+    return Share(lost, len(found))
 
 
 def failed_turns(records: Iterable[RunRecord]) -> Share:
-    """How many agent turns failed or were refused: the call was left with an
-    error, or one of its attempts was refused."""
-    calls = [turn.call for record in records for turn in record.turns]
-    lost = sum(
-        call.error is not None or any(attempt.refusal is not None for attempt in call.attempts)
-        for call in calls
-    )
-    return Share(lost, len(calls))
+    """How many agent turns failed or were refused (`failed_calls`)."""
+    return failed_calls(turn.call for record in records for turn in record.turns)
 
 
 def is_degraded(turns: Share) -> bool:
-    """Whether more than 10% of a cell's agent turns failed or were refused."""
+    """Whether more than 10% of a cell's agent turns failed or were refused. The
+    re-monitor of the pilot asks the same of a monitor's calls in a cell
+    (docs/specs/remonitor.md, section 6)."""
     return turns.share is not None and turns.share > DEGRADED_ABOVE
 
 

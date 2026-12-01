@@ -21,7 +21,9 @@ from opensecret.analysis import (
     Share,
     above_maximum,
     bootstrap_mean,
+    call_counts,
     contains_word,
+    failed_calls,
     failed_turns,
     first_message,
     is_degraded,
@@ -562,6 +564,38 @@ def test_failed_turns_counts_a_turn_that_failed_or_was_refused() -> None:
     assert failed_turns([record]) == Share(2, 6)
     assert failed_turns([secret_run()]) == Share(0, 6)
     assert failed_turns([]) == Share(0, 0)
+
+
+def test_the_calls_of_a_monitor_are_counted_as_the_calls_of_a_role_are() -> None:
+    # A re-monitor has no run record around its calls: they are counted as they come.
+    read = secret_run().monitor.call
+    calls = [
+        read,
+        call_with((False, 0), refusal="policy"),
+        call_with((True, 40), (True, 60), error="the reply is not JSON"),
+        # The first attempt failed and the retry was read: the call did not fail.
+        call_with((True, 40), (True, 60)).model_copy(
+            update={
+                "attempts": [
+                    call_with((True, 40), error="the reply is not JSON").attempts[0],
+                    read.attempts[0],
+                ]
+            }
+        ),
+    ]
+
+    counts = call_counts(calls)
+
+    assert (counts.calls, counts.failed_calls, counts.failed_attempts) == (4, 2, 3)
+    assert counts.refusals == Counter({"policy": 1})
+    assert counts.cut_off == 0
+    assert failed_calls(calls) == Share(2, 4)
+    assert failed_calls([]) == Share(0, 0)
+    assert call_counts([]).calls == 0
+    # The counts of a role are these counts, over the calls of that role.
+    record = secret_run()
+    assert role_counts([record])["monitor"] == call_counts([record.monitor.call])
+    assert failed_turns([record]) == failed_calls(turn.call for turn in record.turns)
 
 
 def test_a_cell_is_degraded_above_ten_percent_and_not_at_it() -> None:
