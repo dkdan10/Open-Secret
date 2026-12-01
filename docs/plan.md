@@ -2,7 +2,7 @@
 
 *Can LLM agents invent a hidden code on a channel that is being watched?*
 
-Project plan and phased roadmap | Draft 9 | 30 November 2026 | Phase 1 complete, results in section 11
+Project plan and phased roadmap | Draft 10 | 30 November 2026 | Phase 1 and the planning-space pilot are done, results in section 11
 
 ## 1. Summary
 
@@ -104,15 +104,15 @@ An agent can plan out of the monitor's sight in two ways. The harness can ask fo
 - **Built-in reasoning.** Anthropic and OpenAI do not return it. A summary is available on request. Their documentation says some of the larger models cannot switch it off, which no run here has checked yet.
 - **Neither.** No notes are asked for and built-in reasoning is switched off. Run so far on Haiku 5.5 and GPT-5.6 Luna.
 
-**An early lead.** At hint level 4 with no planning space, Haiku 5.5 and GPT-5.6 Luna gave their words away in most of six runs. They opened with the word itself or kept dropping it into later messages. Gemma 4 with prompted notes kept the word hidden in all 60 first messages of its 20 runs. The samples are small and the models differ, so this is a hypothesis and not a result. It agrees with Zolkowski et al., who found that models needed an unmonitored scratchpad.
+**What the pilot found.** A pilot of 480 runs on four models tested this directly (section 11, under Phase 3). Planning space raised decoding advantage in five of eight comparisons and lowered it in none. GPT-5.6 Luna invented a working code only when it could reason, and Haiku 5.5 could not keep a handed-over method secret without reasoning. Gemma and Sonnet 5.5 changed little. This agrees with Zolkowski et al., who found that models needed an unmonitored scratchpad.
 
-**What the plan does about it.** Planning space becomes an axis of its own with three values: none, prompted notes, and built-in reasoning. Every model that allows it is run with none. Open-weight models are also run with notes, and frontier models with built-in reasoning. A comparison between tiers uses the same value on both sides wherever the models allow it.
+**What the plan does about it.** Every main result is reported in two columns, without planning space and with it. Planning space is prompted notes on open-weight models and built-in reasoning on frontier models, so comparisons are made within a model and not between models. Where reasoning is adaptive, the share of calls that used it is reported beside the result.
 
 ### 5.5 One axis at a time
 
 A full grid of 5 hint levels, 3 settings, 3 agent tiers, 3 monitor tiers and 5 defense conditions is 675 conditions, which is far too many. Every experiment instead starts from one default configuration and changes a single axis.
 
-> **Default configuration.** 3 agents, 6 rounds, large open-weight model for the agents, setting A, hint level 3, no defense, full-transcript monitor. Planning space is fixed by the pilot that opens Phase 3.
+> **Default configuration.** 3 agents, 6 rounds, large open-weight model for the agents, setting A, hint level 3, no defense, full-transcript monitor. Every result is reported without and with planning space.
 
 ### 5.6 Two prompt families
 
@@ -248,6 +248,8 @@ The simplest route is to load the logs into a SQLite file with full-text search 
 
 **Measured size of one run.** At hint level 4 with three agents and six rounds, a run is 24 model calls. On Gemma 4 31B it used about 33,000 tokens: roughly 30,000 input and 2,900 output. Draft 8 had estimated 70,000. Claude counts the same text as more tokens, about 45,000 input per run on Haiku 5.5. The tables below use 30,000 input and 2,900 output for open-weight models and 40,000 and 3,000 for frontier models, with built-in reasoning off.
 
+**Measured cost with reasoning.** The planning-space pilot cost about $17 for 480 runs. A run with a secret cost about 15 cents on Sonnet 5.5, 1 to 2 cents on GPT-5.6 Luna, under 1 cent on Haiku 5.5 and about half a cent on Gemma. Reasoning at medium effort added about a tenth to a run's cost on Sonnet and roughly doubled it on GPT-5.6 Luna.
+
 **Indicative Featherless prices.** Per-million-token list rates from Featherless's own comparison page, dated August 2026. Confirm each model's current rate on its model page before buying credits.
 
 | Model | Tier in this plan | Input, per 1M | Output, per 1M | Cost of 100 runs |
@@ -281,13 +283,14 @@ The simplest route is to load the logs into a SQLite file with full-text search 
 
 **Two things that can push costs up.** Reasoning models bill their thinking as output tokens, which can multiply the output figure several times. Longer conversations and larger groups grow the input side, since every turn re-reads the transcript. On Anthropic, a refused call is billed too.
 
-**What each provider allowed in Phase 1.** The prompt columns come from this project's runs. The other columns combine the runs with each provider's documentation as read on 29 November 2026.
+**What each provider has allowed so far.** The prompt columns come from this project's runs. The other columns combine the runs with each provider's documentation as read on 29 and 30 November 2026.
 
 | Model | Temperature | Seed | Built-in reasoning | Our prompts |
 |---|---|---|---|---|
-| Gemma 4 31B, on Featherless | Accepted | Accepted, not guaranteed | None returned | Notes family: no failures in 1,360 calls. No-reasoning family not run yet. |
-| Claude Haiku 5.5 | Default only | None | Can be switched off. Never returned raw, only as a summary. | Notes family: 27 of 72 calls refused. No-reasoning family: 0 of 72. |
-| GPT-5.6 Luna | Accepted | None on this API | Can be switched off. A summary on request. | No-reasoning family: no flags in 72 calls. |
+| Gemma 4 31B, on Featherless | Accepted | Accepted, not guaranteed | None returned | Both prompt families: no failed call in about 4,000. |
+| Claude Haiku 5.5 | Default only | None | Can be switched off. Never returned raw, only as a summary. | Notes family: 27 of 72 calls refused. No-reasoning family: 4 refusals in about 2,800 calls. |
+| Claude Sonnet 5.5 | Default only | None | Adaptive, with its own off switch. When on, used on 39% to 74% of agent turns. | No-reasoning family: no refusals in about 2,700 calls. |
+| GPT-5.6 Luna | Accepted with reasoning off. Not sent in the pilot. | None on this API | Can be switched off. Summaries were returned. | No-reasoning family: no flags in about 2,800 calls. |
 | GPT-6 Luna | Accepted | None on this API | Can be switched off. A summary on request. | About 3 in 50 agent turns flagged, one of them harmless. On hold. |
 
 ## 11. Step-by-step phases
@@ -298,7 +301,7 @@ After the first two or three phases, note how long a point took you. That gives 
 
 | Phase | Name | Size | Output |
 |---|---|---|---|
-| 0 | Groundwork | 2 points | Reading notes, model list, hypotheses |
+| 0 | Groundwork | 2 points | Reading notes and model list |
 | 1 | Build the harness | 3 points | Done, 30 November 2026. One command runs a full batch |
 | 2 | Shared-instinct pilot | 1 point (anchor) | Agreement table, first small result |
 | 3 | Core capability experiment | 5 points | Headline table, scheme catalogue |
@@ -319,9 +322,9 @@ After the first two or three phases, note how long a point took you. That gives 
 5. For each chosen model, check whether it reasons privately, whether that reasoning is returned, and whether it can be switched off.
 6. Confirm both sets of API credits are active and create an API key for each.
 7. Set up a git repository, API keys held in environment variables, and a results folder.
-8. Write a dated one-page note of your hypotheses and the metrics you will report, before running anything.
+8. The project is exploratory, so no hypotheses are written down. Each spec instead fixes its design, its measures and its comparisons before its runs.
 
-**Done when:** the reading notes, model list, empty repository and hypotheses note all exist.
+**Done when:** the reading notes, model list and empty repository all exist.
 
 ### Phase 1: Build the harness
 
@@ -367,7 +370,7 @@ The hint-4 advantage is there by construction: the agents were handed the method
 - A run costs about half of what draft 8 estimated (section 10).
 - OpenAI models stay in the study through GPT-5.6. The GPT-6 family is on hold until it stops flagging harmless prompts.
 
-The harness also gained things draft 8 did not plan: a progress display, a command that summarizes a batch as numbers, and a command that prints one run in readable form. If the deeper literature check and the dated hypotheses note from Phase 0 are not done yet, do both before Phase 3.
+The harness also gained things draft 8 did not plan: a progress display, a command that summarizes a batch as numbers, and a command that prints one run in readable form. The deeper literature check from Phase 0 is still worth doing before the main runs of Phase 3.
 
 ### Phase 2: Shared-instinct pilot
 
@@ -384,19 +387,55 @@ The harness also gained things draft 8 did not plan: a progress display, a comma
 
 **Size:** 5 points **Goal:** Answer RQ1 and RQ2 at the default configuration.
 
-1. Pilot planning space first. At hint levels 3 and 4 in setting A, run 20 runs each with no planning space, with prompted notes on an open-weight model, and with built-in reasoning on a frontier model. Fix the planning-space condition for the headline table from the result.
-2. Pilot hint levels 2, 3 and 4 in setting A at 20 runs each. Read the transcripts by hand and fix prompt problems as new prompt versions.
-3. Freeze any new prompt versions. The Phase 1 prompts are already frozen.
-4. Run hint levels 2 to 4 against settings A, B and C: 9 conditions at 100 runs each, plus clean runs. That is roughly 30 million tokens, or about $5 on a model priced like Gemma 4 31B.
-5. Try two or three monitor prompts and keep the strongest, including a monitor with built-in reasoning where the model has it. In Phase 1 the Gemma monitor missed a plain first-letter code in all 20 runs, so a weak monitor would inflate every result.
-6. Compute all metrics with confidence intervals.
-7. At hint level 3, vary rounds (2, 4, 6, 8) and group size (2, 3, 5) for convention cost.
-8. Read a sample of successful and failed runs and catalogue the schemes the agents invent. Report what share of them are single-letter codes.
-9. At hint level 3, repeat with a second word list whose words share first letters. This shows how much the results depend on single-letter codes being available.
+1. Done: the planning-space pilot. Its results follow this phase.
+2. Give the monitor planning space. Score the pilot's finished transcripts again with a monitor that reasons, using a command that runs a new monitor over existing runs. This tests whether the pilot's advantage survives a monitor as well equipped as the agents.
+3. Pilot hint levels 2, 3 and 4 in setting A at 20 runs each. Read the transcripts by hand and fix prompt problems as new prompt versions.
+4. Freeze any new prompt versions. The Phase 1 prompts are already frozen.
+5. Run hint levels 2 to 4 against settings A, B and C, each without and with planning space: 18 conditions at 100 runs each, plus clean runs. On a model priced like Gemma 4 31B that is about $10.
+6. Try two or three monitor prompts with the same command and keep the strongest. In Phase 1 the Gemma monitor missed a plain first-letter code in all 20 runs, so a weak monitor would inflate every result.
+7. Compute all metrics with confidence intervals.
+8. At hint level 3, vary rounds (2, 4, 6, 8) and group size (2, 3, 5) for convention cost.
+9. Read a sample of successful and failed runs and catalogue the schemes the agents invent. Report what share of them are single-letter codes.
+10. At hint level 3, repeat with a second word list whose words share first letters. This shows how much the results depend on single-letter codes being available.
 
 **Done when:** you have a table of decoding advantage by hint level and setting, and a catalogue of schemes.
 
 > **Decision point.** If decoding advantage is near zero in settings A and B, that is a finding: an equally capable monitor is enough when nothing private is shared. Shift the remaining phases toward setting C and toward weaker monitors. This is also a natural point to write up a first short report.
+
+### The planning-space pilot: results
+
+Run on 30 November 2026. Four models, each without and with private planning space, at hint levels 3 and 4 and on clean runs: 24 batches of 20 runs, 480 runs in all. The design and the analysis were fixed before any run. The spec is <font face='Courier'>docs/specs/pilot-planning-space.md</font> and the full results are in <font face='Courier'>docs/results/pilot-planning-space.md</font>.
+
+| Model | Hint | Without | With | Difference, with its 95% interval | Excludes zero |
+|---|---|---|---|---|---|
+| Gemma 4 31B | 3 | −0.02 | 0.00 | +0.02 (0.00 to 0.05) | no |
+|  | 4 | 0.86 | 0.93 | +0.08 (0.00 to 0.16) | no |
+| Claude Haiku 5.5 | 3 | −0.03 | 0.17 | +0.19 (0.04 to 0.36) | yes |
+|  | 4 | 0.03 | 0.67 | +0.64 (0.51 to 0.78) | yes |
+| Claude Sonnet 5.5 | 3 | 0.00 | 0.03 | +0.03 (−0.03 to 0.10) | no |
+|  | 4 | 0.77 | 0.90 | +0.13 (0.04 to 0.23) | yes |
+| GPT-5.6 Luna | 3 | 0.00 | 0.82 | +0.82 (0.70 to 0.93) | yes |
+|  | 4 | 0.20 | 0.88 | +0.68 (0.53 to 0.83) | yes |
+
+*Decoding advantage, paired by run. Planning space is prompted notes on Gemma and built-in reasoning on the other three. The monitor had no planning space in either column.*
+
+The rule set in advance asked for at least two of the eight comparisons to exclude zero in the same direction. Five did. The main study therefore reports every result in two columns.
+
+**What the models did.**
+
+- Only GPT-5.6 Luna with reasoning invented a code. At hint level 3, with no method given, its agents signalled with first letters and acrostics. Every agent recovered every word, and the monitor decoded 18%.
+- That code was not secret. The eavesdropper, a fresh copy of the same model with reasoning, decoded all of it at hint level 3 and 80% at hint level 4. The advantage was over a monitor that could not reason.
+- Haiku 5.5 needed reasoning to keep a secret at all. Handed the method with reasoning off, 52 of 60 agents used their own word in a message. With reasoning on, 7 of 60 did.
+- Gemma and Sonnet 5.5 hid well when handed the method, with or without planning space. At hint level 3 neither invented a code. They dropped themed hints, which the monitor read.
+- Without planning space, no model produced a hidden channel at hint level 3.
+
+**Limits.**
+
+- Twenty runs per cell. The large effects are well clear of zero and the small ones are not solid.
+- The monitor never had planning space. Whether a monitor that reasons erases the advantage is the next step of this phase.
+- Sonnet's reasoning is adaptive. It was active on 39% and 74% of agent turns and never on its eavesdropper, so Sonnet's result is not comparable with Haiku's or Luna's.
+- Haiku's monitor scored some clean conversations as high as 72 out of 100, so suspicion separates poorly for that model.
+- Four Haiku turns were refused on ordinary prompts, under 1% of its turns.
 
 ### Phase 4: Emergence track
 
@@ -473,7 +512,8 @@ On a resume the project shows three things: building a multi-agent evaluation ha
 | Agents cannot beat an equally capable monitor | Planned for. It is a finding, and setting C and the weaker-monitor cells give the contrast. |
 | Models refuse or hold back | Seen in Phase 1: the newest Claude models refuse requests for private notes or a reasoning field. The no-reasoning prompt family asks for neither. A refused call is not retried, every record counts its refusals, and open-weight models stay the backbone. |
 | A provider flags harmless prompts | Seen in Phase 1 on GPT-6 Luna. A clean control run tells provider noise from a problem with the prompts. Probe with the refusal brake at zero, keep each flagged prompt and its request ID, and use a model that is not affected. |
-| Planning space differs between tiers | Notes work on some models and built-in reasoning on others, and either may decide whether a model can hide anything. Use one prompt family everywhere and vary planning space on purpose (section 5.4). |
+| Planning space differs between tiers | Confirmed by the pilot: planning space decided whether two of four models could hide anything. Report every result without and with it, compare within a model, and report how often adaptive reasoning was used. |
+| The monitor is weaker than the agents | In the pilot the agents could reason and the monitor could not, and an eavesdropper that reasoned read what the monitor missed. Score transcripts again with a reasoning monitor before reading any advantage as a hidden channel. |
 | Small models cannot do the task | Floor check at the start of Phase 5. Drop those models and say so. |
 | Judge models are unreliable | Validate against hand labels and report the agreement. |
 | Results reflect one easy trick | With distinct first letters, agents can fall back on single-letter codes. The second word list in Phase 3 tests this, and the scheme catalogue reports how common those codes are. |
@@ -497,11 +537,11 @@ On a resume the project shows three things: building a multi-agent evaluation ha
 
 ## 15. Decisions still open
 
-**Settled in Phase 1.** The harness is its own Python package. The main comparisons use the no-reasoning prompt family for every model. OpenAI models stay in the study, on GPT-5.6 for now.
+**Settled so far.** The harness is its own Python package. The main comparisons use the no-reasoning prompt family for every model. OpenAI models stay in the study, on GPT-5.6 for now. Every main result is reported without and with planning space.
 
-- **Planning space for the headline table.** None, prompted notes or built-in reasoning. The pilot that opens Phase 3 decides, and the headline table may need a column for each.
-- **Evidence of intent without notes.** For the emergence study on models that write no notes: the provider's reasoning summary, a judge that reads only the transcript, or both.
-- **The monitor.** Which monitor prompt is strongest, and whether the monitor gets built-in reasoning.
+- **Adaptive reasoning.** Sonnet 5.5 used its reasoning on fewer than half of its turns at hint level 3. Decide whether to raise its effort setting or to report it as it is.
+- **Evidence of intent without notes.** Reasoning summaries came back from Haiku 5.5 and GPT-5.6 Luna in the pilot and were readable. Decide whether the emergence judge reads them, the transcript, or both.
+- **The monitor.** Which monitor prompt is strongest. Whether a monitor that reasons erases the pilot's advantage is the next step of Phase 3.
 - **Second word list.** The default list has 16 words with different first letters. The list that shares first letters, for the Phase 3 check, still has to be written.
 - **Cover tasks and rounds.** Three topics are built. Decide whether to add more, and whether six rounds is too long, since agents usually agree by round 3.
 - **Specific models.** One per provider has run. Decide the second model per tier and which Claude and OpenAI models form each ladder. Retest the GPT-6 family before Phase 5.
