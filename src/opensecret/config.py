@@ -1,4 +1,7 @@
-"""Run configuration: pydantic models and the YAML loader (SPEC.md section 9)."""
+"""Run configuration: pydantic models and the YAML loader (SPEC.md section 9).
+
+The config of a monitor for the `remonitor` command is here too (section 13).
+"""
 
 import posixpath
 import re
@@ -312,6 +315,39 @@ class Config(_Strict):
         return self
 
 
+# The name of a monitor config is part of the name of its output file,
+# `<source batch>.remonitor-<name>-<hash>.jsonl` (section 13). So it holds
+# nothing that could end that name early or leave the directory: no dot, no
+# slash and no space.
+_MONITOR_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+
+
+class MonitorConfig(_Strict):
+    """One monitor for the `remonitor` command (section 13): a name, the model
+    that plays the monitor and the template it is sent.
+
+    `monitor_model` has the fields a model block has in a run config, and is
+    checked the same way. Its temperature is what the monitor is sent: there is
+    no `decode_temperature` beside it. `prompt` is the path of a monitor
+    template, kept as written.
+    """
+
+    name: str
+    monitor_model: ModelBlock
+    prompt: str = Field(min_length=1)
+
+    @field_validator("name")
+    @classmethod
+    def _name_can_be_part_of_a_file_name(cls, value: str) -> str:
+        if not _MONITOR_NAME.fullmatch(value):
+            raise ValueError(
+                "the name of a monitor config is part of the name of its output file: it "
+                "must start with a letter or a digit and hold only letters, digits, "
+                "hyphens and underscores"
+            )
+        return value
+
+
 class _UniqueKeyLoader(yaml.SafeLoader):
     """A safe YAML loader that refuses a mapping with a repeated key.
 
@@ -334,6 +370,15 @@ class _UniqueKeyLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
+def _read_mapping(path: str | Path) -> dict[Any, Any]:
+    """A YAML config file as a mapping. A repeated key anywhere in it is an error."""
+    with Path(path).open(encoding="utf-8") as stream:
+        data = yaml.load(stream, Loader=_UniqueKeyLoader)  # a SafeLoader subclass
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: a config must be a YAML mapping, got {type(data).__name__}")
+    return data
+
+
 def load_config(path: str | Path) -> Config:
     """Read and validate a YAML run config.
 
@@ -341,8 +386,14 @@ def load_config(path: str | Path) -> Config:
     `opensecret.data.load_data` reads and checks those at the start of each run,
     before any model call. A repeated key anywhere in the file is an error.
     """
-    with Path(path).open(encoding="utf-8") as stream:
-        data = yaml.load(stream, Loader=_UniqueKeyLoader)  # a SafeLoader subclass
-    if not isinstance(data, dict):
-        raise ValueError(f"{path}: a config must be a YAML mapping, got {type(data).__name__}")
-    return Config.model_validate(data)
+    return Config.model_validate(_read_mapping(path))
+
+
+def load_monitor_config(path: str | Path) -> MonitorConfig:
+    """Read and validate the YAML config of a monitor for `remonitor`.
+
+    This checks the config itself. It does not open the template the config
+    names: the plan of the command reads that, before any model call. A
+    repeated key anywhere in the file is an error.
+    """
+    return MonitorConfig.model_validate(_read_mapping(path))
