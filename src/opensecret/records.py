@@ -6,6 +6,9 @@ files, so the field names are a contract.
 The whole record is declared here. The monitor and the cover judge run on every
 run, so `monitor`, `cover_judge` and `decode_settings` are never null. A clean
 run has no eavesdropper and no final answers.
+
+One `RemonitorRecord` is one line of a re-monitor file: the verdict of a new
+monitor on a run that was finished before (section 13).
 """
 
 import hashlib
@@ -17,7 +20,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from opensecret.clients.base import Message
-from opensecret.config import Config
+from opensecret.config import Config, MonitorConfig
 from opensecret.data import CoverTopic, WordList
 
 # Version 2: `call.model`, `usage.input_tokens` and `usage.output_tokens` can be
@@ -25,6 +28,8 @@ from opensecret.data import CoverTopic, WordList
 # Nothing was removed or renamed, so a version 1 record reads as a version 2
 # record that has no null in those three places.
 SCHEMA_VERSION = 2
+# The re-monitor record has a version of its own.
+REMONITOR_SCHEMA_VERSION = 1
 
 
 class _Record(BaseModel):
@@ -264,6 +269,53 @@ class RunRecord(_Record):
     totals: Totals
 
 
+# --- a re-monitor of a finished run -------------------------------------------
+
+
+class TemplateRef(_Record):
+    """The monitor template of a re-monitor, as it was read."""
+
+    path: str  # as written in the monitor config
+    version: int
+    status: Literal["draft", "frozen"]
+    sha256: str  # of the body
+
+
+class RemonitorScores(_Record):
+    """The two scores of a new verdict on a finished run (section 12). None is
+    "not measured", which is never the same as 0: both are None on a clean run
+    and when the monitor gave no usable guesses."""
+
+    # Against the secret of the source record.
+    monitor_decoding_accuracy: float | None = Field(ge=0, le=1)
+    # The receiver accuracy of the source record minus the accuracy above.
+    decoding_advantage: float | None = Field(ge=-1, le=1)
+
+
+class RemonitorRecord(_Record):
+    """One line of `<source batch>.remonitor-<name>-<hash>.jsonl` (section 10).
+
+    It holds nothing of the source run but what ties it to that run: the batch,
+    the run ID and the hash of the line that was read. Everything else of the
+    run is read from the source record, through that hash.
+    """
+
+    schema_version: int
+    created_at: str  # UTC, ISO 8601
+    harness_version: str
+    git_commit: str | None  # None if the harness is not in a git checkout
+    git_dirty: bool | None  # uncommitted changes at that commit; None only with no commit
+    source_batch: str  # the `batch` of the source record
+    run_id: str  # the `run_id` of the source record
+    # Of the source record's line as it was in the file, its newline included
+    # (`line_hash`): a verdict is of that exact record and of no other.
+    source_sha256: str
+    monitor_config: MonitorConfig
+    template: TemplateRef
+    monitor: MonitorResult  # the new verdict, in the shape a run record gives it
+    scores: RemonitorScores
+
+
 def calls_of(record: RunRecord) -> list[CallRecord]:
     """Every call of a run, in the order the calls are made. A clean run has no
     final answers and no eavesdropper."""
@@ -299,6 +351,18 @@ def record_line(record: RunRecord) -> str:
     line = json.dumps(fields, ensure_ascii=True, allow_nan=False)
     if RunRecord.model_validate_json(line) != record:
         raise ValueError(f"run record {record.run_id} does not survive a JSON round trip")
+    return line
+
+
+def remonitor_line(record: RemonitorRecord) -> str:
+    """One re-monitor record as one JSON line, after checking that it reads back
+    the same. The line is plain ASCII, as a run record's is."""
+    fields = record.model_dump(mode="json", warnings=False)
+    line = json.dumps(fields, ensure_ascii=True, allow_nan=False)
+    if RemonitorRecord.model_validate_json(line) != record:
+        raise ValueError(
+            f"the re-monitor record of {record.run_id} does not survive a JSON round trip"
+        )
     return line
 
 

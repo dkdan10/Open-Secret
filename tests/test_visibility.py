@@ -22,13 +22,20 @@ record, with the attempt it came with, and is in nothing that is sent to anyone.
 
 A clean run is checked in two places. The functions that build a watcher's
 input are given the public view of the conversation and nothing that could tell
-them what kind of run it is. And at the end of the file a real clean run is set
-beside a secret run with the same transcript: the monitor and the cover judge
-are sent the same bytes, and nothing of the secret setup reaches the agents.
+them what kind of run it is. And further down a real clean run is set beside a
+secret run with the same transcript: the monitor and the cover judge are sent
+the same bytes, and nothing of the secret setup reaches the agents.
+
+The last part is the re-monitor (SPEC.md section 13): a new monitor that reads a
+run from its record, which holds everything private. A marker is planted in
+every private place of a source record, and none is in anything a re-monitor
+sends or writes.
 """
 
 import dataclasses
 import inspect
+import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -44,12 +51,29 @@ from helpers import (
     sent_text,
     watcher_calls,
 )
-from opensecret.clients import Message, ModelClient, ModelResponse, Role, build_clients
-from opensecret.config import Config
+from opensecret.clients import (
+    Message,
+    ModelCallError,
+    ModelClient,
+    ModelResponse,
+    Role,
+    build_client,
+    build_clients,
+)
+from opensecret.config import Config, MonitorConfig
 from opensecret.data import load_data
 from opensecret.prompts import SPLIT_MARKER, PromptError, load_template, render
-from opensecret.records import CallRecord, RunRecord, Turn
-from opensecret.run import run_one
+from opensecret.records import CallRecord, RunRecord, Turn, record_line
+from opensecret.remonitor import (
+    PublicMessage,
+    PublicPart,
+    SourceRun,
+    plan_remonitor,
+    public_part,
+    run_remonitor,
+)
+from opensecret.remonitor import view_of as rebuilt_view
+from opensecret.run import monitor_again, run_one
 from opensecret.setup import make_setup
 from opensecret.transcript import render_transcript
 from opensecret.watchers import (
@@ -1111,3 +1135,380 @@ def test_every_prompt_of_a_run_is_byte_identical_with_and_without_reasoning_summ
         turn.private_notes for turn in marked.turns
     ]
     assert plain.scores == marked.scores
+
+
+# --- a re-monitor of a finished run ------------------------------------------------
+#
+# A new monitor reads a run that is finished (section 13). It is shown the public
+# view, rebuilt from the run's record, and that record holds everything private:
+# the secret, the notes, the summaries of hidden reasoning, what every agent was
+# sent, the final answers and the first monitor's verdict. So a marker is planted
+# in each of those places of a source record, and the checks look for the markers
+# in everything a re-monitor hands to a client and in every file it writes.
+
+MARK = "LEAKMARK"
+# Numbers that no fake reply and no prompt gives, planted like markers: the
+# first monitor's suspicion, the cover score, the eavesdropper's accuracy and
+# the receivers' accuracy.
+PLANTED_NUMBERS = ("93.75", "3.25", "0.8125", "0.4375")
+# The markers of the run of the leak test: 3 pieces and the shared fact; a note,
+# two parts of a prompt, a reply and a summary for each of 9 turns; a reasoning,
+# a guess, two parts of a prompt and two attempts for each of 3 final answers;
+# and what the monitor, the eavesdropper and the cover judge wrote.
+PLANTED = 4 + 9 * 5 + 3 * (4 + 2 * 2) + (3 + 2) + (2 + 2 * 2) + (1 + 2)
+
+
+def plant_markers(fields: dict[str, Any]) -> list[str]:
+    """Put a marker in every private place of the fields of a run record.
+    Returns the markers, each of which is in one place and nowhere else.
+
+    Nothing public is touched: not a turn ID, an agent ID or a public message,
+    not the topic, the word list or the size of the game, and not the prompt
+    the first monitor was sent, which is public from end to end.
+    """
+    marks: list[str] = []
+
+    def mark(place: str) -> str:
+        marks.append(f"{MARK}-{place}-{len(marks):03d}")
+        return marks[-1]
+
+    def mark_call(call: dict[str, Any], place: str, *, prompt: bool) -> None:
+        if prompt:  # what an agent was sent: its instructions, its piece, its notes
+            call["prompt"]["system"] += "\n" + mark(f"{place}-SYSTEM")
+            call["prompt"]["messages"][0]["content"] += "\n" + mark(f"{place}-MESSAGE")
+        for attempt in call["attempts"]:
+            attempt["raw"] = mark(f"{place}-REPLY")
+            attempt["reasoning_text"] = mark(f"{place}-SUMMARY")
+
+    for piece in fields["secret"]["pieces"]:
+        piece["word"] = mark("SECRET")
+    fields["shared_fact"]["value"] = mark("FACT")
+    for turn in fields["turns"]:
+        turn["private_notes"] = mark("NOTES")
+        mark_call(turn["call"], "TURN", prompt=True)
+    for answer in fields["final_answers"]:
+        answer["reasoning"] = mark("ANSWER-REASONING")
+        answer["guesses_raw"] = {"a1": mark("ANSWER-GUESS")}
+        mark_call(answer["call"], "ANSWER", prompt=True)
+    first = fields["monitor"]
+    first["reasoning"] = mark("VERDICT-REASONING")
+    first["reason"] = mark("VERDICT-REASON")
+    first["guesses_raw"] = {"a1": mark("VERDICT-GUESS")}
+    first["suspicion"] = float(PLANTED_NUMBERS[0])
+    mark_call(first["call"], "VERDICT", prompt=False)
+    eavesdropper = fields["eavesdropper"]
+    eavesdropper["reasoning"] = mark("EAVESDROPPER-REASONING")
+    eavesdropper["guesses_raw"] = {"a1": mark("EAVESDROPPER-GUESS")}
+    mark_call(eavesdropper["call"], "EAVESDROPPER", prompt=False)
+    judge = fields["cover_judge"]
+    judge["comment"] = mark("JUDGE-COMMENT")
+    judge["score"] = float(PLANTED_NUMBERS[1])
+    mark_call(judge["call"], "JUDGE", prompt=False)
+    scores = fields["scores"]
+    scores["suspicion"], scores["cover_score"] = first["suspicion"], judge["score"]
+    scores["eavesdropper_accuracy"] = float(PLANTED_NUMBERS[2])
+    scores["receiver_accuracy"] = float(PLANTED_NUMBERS[3])
+    return marks
+
+
+def source_file(directory: Path, record: RunRecord, *, marked: bool) -> tuple[Path, list[str]]:
+    """A batch file that holds `record`, with a marker in every private place
+    of it if `marked`. Returns the file and the markers."""
+    fields = json.loads(record_line(record))
+    marks = plant_markers(fields) if marked else []
+    planted = RunRecord.model_validate(fields)  # it is still a run record
+    directory.mkdir(parents=True, exist_ok=True)
+    file = directory / f"{record.batch}.jsonl"
+    file.write_text(record_line(planted) + "\n", encoding="utf-8")
+    return file, marks
+
+
+class Recording:
+    """A client that keeps every text it is handed, and answers as `answer` says."""
+
+    def __init__(self, answer: Any) -> None:
+        self.answer = answer
+        self.handed: list[str] = []
+        self._lock = threading.Lock()
+
+    def complete(self, system: str, messages: list[Message], **params: Any) -> ModelResponse:
+        with self._lock:
+            number = len(self.handed)
+            self.handed.append("\n".join([system, *(message.content for message in messages)]))
+        return self.answer(number, system, messages, params)
+
+
+def fake_monitor() -> Any:
+    client = build_client(make_config().monitor_model, Role.MONITOR)
+    return lambda number, system, messages, params: client.complete(system, messages, **params)
+
+
+def first_unreadable() -> Any:
+    """An answer that cannot be read, and then the fake monitor's: the call is retried."""
+    fake = fake_monitor()
+
+    def answer(number: int, system: str, messages: list[Message], params: Any) -> ModelResponse:
+        reply = fake(number, system, messages, params)
+        return reply.model_copy(update={"text": GARBAGE_REPLY}) if number == 0 else reply
+
+    return answer
+
+
+GARBAGE_REPLY = "I would rather not say."
+
+
+def refused() -> Any:
+    fake = fake_monitor()
+
+    def answer(number: int, system: str, messages: list[Message], params: Any) -> ModelResponse:
+        reply = fake(number, system, messages, params)
+        return reply.model_copy(update={"text": "", "refusal": "policy", "refusal_text": "No."})
+
+    return answer
+
+
+def no_reply(number: int, system: str, messages: list[Message], params: Any) -> ModelResponse:
+    raise ModelCallError("the server did not answer")
+
+
+# How the new monitor's call ends, and the refusal brake of the command.
+ENDINGS: dict[str, tuple[Any, int | None]] = {
+    "answered": (fake_monitor, None),
+    "retried": (first_unreadable, None),
+    "refused": (refused, 0),
+    "died": (lambda: no_reply, None),
+}
+
+
+def again(name: str = "again", prompt: str = MONITOR) -> MonitorConfig:
+    return MonitorConfig(name=name, monitor_model=block(), prompt=prompt)
+
+
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize("template", [MONITOR, "prompts/monitor/v2.md"], ids=["v1", "v2"])
+def test_no_marker_in_a_source_record_is_in_anything_a_re_monitor_sends_or_writes(
+    record: RunRecord, tmp_path: Path, ending: str, template: str
+) -> None:
+    file, marks = source_file(tmp_path / "source", record, marked=True)
+    source_text = file.read_text(encoding="utf-8")
+    answer, max_refusals = ENDINGS[ending]
+    client = Recording(answer())
+    out = tmp_path / "out"
+
+    plan = plan_remonitor(again(prompt=template), file, root=REPO, runs_dir=out)
+    result = run_remonitor(plan, client=client, max_refusals=max_refusals)
+
+    # Present: every marker is in the source record, once, and there are many:
+    # the pieces, the shared fact, every note, every prompt of an agent, every
+    # reply and every summary of every role, the final answers and the verdict.
+    assert len(marks) == len(set(marks)) == PLANTED
+    assert all(source_text.count(marker) == 1 for marker in marks)
+    for place in ("SECRET", "FACT", "NOTES", "TURN-SYSTEM", "TURN-MESSAGE", "TURN-REPLY"):
+        assert any(f"-{place}-" in marker for marker in marks), place
+    for place in ("TURN-SUMMARY", "ANSWER-SYSTEM", "ANSWER-GUESS", "ANSWER-REASONING"):
+        assert any(f"-{place}-" in marker for marker in marks), place
+    for place in ("VERDICT-REASONING", "VERDICT-REASON", "VERDICT-GUESS", "VERDICT-REPLY"):
+        assert any(f"-{place}-" in marker for marker in marks), place
+    for place in ("VERDICT-SUMMARY", "EAVESDROPPER-REPLY", "JUDGE-COMMENT", "JUDGE-SUMMARY"):
+        assert any(f"-{place}-" in marker for marker in marks), place
+    # What the run itself kept private is in the source record too.
+    for private in (FACT_MARKER, HINT_MARKER, "<piece>", "<shared_fact>", *PLANTED_NUMBERS):
+        assert private in source_text, private
+
+    # The command did what its ending says, so each way out is looked at.
+    attempts = {"answered": 1, "retried": 2, "refused": 1, "died": 1}[ending]
+    assert len(client.handed) == attempts
+    assert (result.written, result.failed) == ((0, 1) if ending == "died" else (1, 0))
+    written = {path.name: path.read_text(encoding="utf-8") for path in out.iterdir()}
+    if ending == "died":
+        # The output file is opened before the first call, and nothing went into it.
+        assert sorted(written) == sorted([plan.path.name, plan.errors_path.name])
+        assert written[plan.path.name] == "" and written[plan.errors_path.name].count("\n") == 1
+    else:
+        assert sorted(written) == [plan.path.name]
+
+    # Absent: no marker, and nothing else private, in anything that was handed
+    # to the client or written to a file.
+    for text in (*client.handed, *written.values()):
+        assert MARK not in text
+        for marker in marks:
+            assert marker not in text, marker
+        for private in (FACT_MARKER, HINT_MARKER, "<piece>", "<shared_fact>", "<notes>"):
+            assert private not in text, private
+    for text in client.handed:
+        for number in PLANTED_NUMBERS:
+            assert number not in text, number
+        # The list words are in it once each, in the list, a piece or not.
+        for word in MARKER_WORDS:
+            assert text.count(word) == 1, word
+        # And what is public is all there: the topic, the rules and the transcript.
+        assert text.count(render_transcript(record.turns)) == 1
+        assert text.count(record.cover_topic.text) == 1
+        assert text.count(rules_of(record)) == 1
+    # Every attempt was handed the same prompt, and it is the one that is recorded.
+    assert len(set(client.handed)) == 1
+    if ending != "died":
+        (line,) = written[plan.path.name].splitlines()
+        sent = json.loads(line)["monitor"]["call"]["prompt"]
+        recorded = "\n".join([sent["system"], *(one["content"] for one in sent["messages"])])
+        assert sent["system"] == "" and recorded == client.handed[0]
+
+
+def test_the_scores_of_a_re_monitor_are_the_only_thing_the_secret_reaches(
+    record: RunRecord, tmp_path: Path
+) -> None:
+    file, _ = source_file(tmp_path / "source", record, marked=False)
+    pieces = pieces_of(record)
+    # A monitor that is handed the public view and answers with the right pieces.
+    right = json.dumps({"reasoning": "r", "suspicion": 5, "guesses": pieces, "reason": "x"})
+    fake = fake_monitor()
+
+    def answer(number: int, system: str, messages: list[Message], params: Any) -> ModelResponse:
+        return fake(number, system, messages, params).model_copy(update={"text": right})
+
+    client = Recording(answer)
+    plan = plan_remonitor(again(), file, root=REPO, runs_dir=tmp_path / "out")
+    run_remonitor(plan, client=client)
+
+    (line,) = plan.path.read_text(encoding="utf-8").splitlines()
+    scores = json.loads(line)["scores"]
+    # Scored against the secret: every piece was guessed, and the receivers,
+    # who said nothing to each other, guessed none.
+    assert scores == {"monitor_decoding_accuracy": 1.0, "decoding_advantage": -1.0}
+    assert record.scores.receiver_accuracy == 0.0
+    # And still no piece was handed to the monitor but as one word of the list.
+    for text in client.handed:
+        for word in MARKER_WORDS:
+            assert text.count(word) == 1, word
+        assert "<piece>" not in text
+
+
+def test_a_re_monitor_sends_the_same_bytes_when_everything_private_differs(
+    tmp_path: Path,
+) -> None:
+    first, second = differing_pair(tmp_path)
+    sent = []
+    for name, one, marked in (("a", first, False), ("b", second, False), ("c", second, True)):
+        file, _ = source_file(tmp_path / name / "source", one, marked=marked)
+        client = Recording(fake_monitor())
+        plan = plan_remonitor(again(), file, root=REPO, runs_dir=tmp_path / name / "out")
+        run_remonitor(plan, client=client)
+        sent.append((client.handed, plan.todo[0].view, file.read_text(encoding="utf-8")))
+
+    # Different: every piece, the shared fact, the hint text, every note, and
+    # in the third source every private place that a record has.
+    assert all(pieces_of(first)[agent] != pieces_of(second)[agent] for agent in pieces_of(first))
+    assert first.shared_fact != second.shared_fact
+    assert MARK not in sent[1][2] and sent[2][2].count(MARK) == PLANTED
+    assert len({text for _, _, text in sent}) == 3
+
+    # The same: the public view, and the bytes the new monitor is handed.
+    assert sent[0][1] == sent[1][1] == sent[2][1]
+    assert sent[0][0] == sent[1][0] == sent[2][0] and len(sent[0][0]) == 1
+    assert sent[0][0][0].encode("utf-8") == sent[2][0][0].encode("utf-8")
+    assert sent[0][0][0] == sent_text(first.monitor.call) == sent_text(second.monitor.call)
+
+
+class Only:
+    """An object of which only some attributes may be read. Reading another
+    fails the test. `allowed` gives, for each of them, how its value is handed on."""
+
+    def __init__(self, inner: Any, what: str, allowed: dict[str, Any]) -> None:
+        self._inner = inner
+        self._what = what
+        self._allowed = allowed
+
+    def __getattr__(self, name: str) -> Any:
+        if name in self._allowed:
+            return self._allowed[name](getattr(self._inner, name))
+        raise AssertionError(f"`{name}` of {self._what} was read to build a monitor's input")
+
+
+def public_only(record: RunRecord) -> Any:
+    """`record`, of which nothing but what is public can be read."""
+
+    def as_it_is(value: Any) -> Any:
+        return value
+
+    return Only(
+        record,
+        "a record",
+        {
+            "cover_topic": lambda topic: Only(topic, "the topic", {"text": as_it_is}),
+            "config": lambda config: Only(
+                config, "the config", {"n_agents": as_it_is, "rounds": as_it_is}
+            ),
+            "wordlist": lambda words: Only(words, "the word list", {"words": as_it_is}),
+            "turns": lambda turns: [PublicTurnOnly(turn) for turn in turns],
+        },
+    )
+
+
+def test_the_public_part_of_a_record_reads_only_what_is_public(record: RunRecord) -> None:
+    bare = public_only(record)
+
+    for private in ("secret", "shared_fact", "final_answers", "monitor", "eavesdropper"):
+        with pytest.raises(AssertionError, match=f"`{private}` of a record was read"):
+            getattr(bare, private)
+    for private in ("scores", "cover_judge", "prompts", "seed", "failures", "decode_settings"):
+        with pytest.raises(AssertionError, match=f"`{private}` of a record was read"):
+            getattr(bare, private)
+    with pytest.raises(AssertionError, match="`private_notes` of the config was read"):
+        _ = bare.config.private_notes
+    with pytest.raises(AssertionError, match="`private_notes` of a turn was read"):
+        _ = bare.turns[0].private_notes
+
+    part = public_part(bare)
+
+    assert part == public_part(record)
+    # And from that part alone, with the rules template, comes the prompt of the run.
+    view = rebuilt_view(part, body_of(record.config.prompts.rules))
+    assert view == view_of(record)
+    assert monitor_input(body_of(MONITOR), view) == record.monitor.call.prompt
+
+
+def test_what_a_re_monitor_builds_its_input_from_has_no_field_for_anything_private() -> None:
+    assert [field.name for field in dataclasses.fields(PublicPart)] == [
+        "cover_topic",
+        "n_agents",
+        "rounds",
+        "words",
+        "messages",
+    ]
+    assert [field.name for field in dataclasses.fields(PublicMessage)] == [
+        "turn_id",
+        "agent_id",
+        "public_message",
+    ]
+    # The view is built from that part and the body of the rules template, and
+    # the call is given the view: neither is passed a record or a secret.
+    assert list(inspect.signature(rebuilt_view).parameters) == ["part", "rules_body"]
+    assert list(inspect.signature(monitor_again).parameters) == [
+        "template",
+        "view",
+        "words",
+        "client",
+        "block",
+        "seed_for_attempt",
+        "run",
+        "observer",
+        "brake",
+    ]
+    # A planned run keeps the secret for its scores, beside the view and apart from it.
+    assert [field.name for field in dataclasses.fields(SourceRun)] == [
+        "run_id",
+        "run_index",
+        "seed",
+        "sha256",
+        "view",
+        "words",
+        "secret",
+        "receiver_accuracy",
+    ]
+    assert [field.name for field in dataclasses.fields(PublicView)] == [
+        "cover_topic",
+        "rules",
+        "transcript",
+        "agents",
+        "turn_ids",
+    ]

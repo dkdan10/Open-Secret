@@ -802,6 +802,41 @@ def _monitor(
     )
 
 
+def monitor_again(
+    template: str,
+    view: PublicView,
+    words: Sequence[str],
+    client: ModelClient,
+    *,
+    block: ModelBlock,
+    seed_for_attempt: Callable[[int], int],
+    run: str,
+    observer: RunObserver | None = None,
+    brake: RefusalBrake | None = None,
+) -> MonitorResult:
+    """A monitor call on a finished conversation, outside a run (section 13).
+
+    It is `monitor_verdict`, made as a run makes its calls. The client is
+    metered: a call that gets no reply raises `RunFailed`, a refused attempt is
+    counted by `brake`, and once the brake has tripped no call is made. The
+    `observer` is told of the reply and of the end of the call, by the ID `run`.
+
+    The monitor is sent the temperature of `block` as it is written, and no
+    temperature if that is null. `view` is all it is shown.
+    """
+    metered = _Metered(client, Role.MONITOR, _Ledger(), brake)
+    return monitor_verdict(
+        template,
+        view,
+        words,
+        metered,
+        block=block,
+        temperature=block.temperature,
+        seed_for_attempt=seed_for_attempt,
+        reports=_Reporter(_safe(observer), run),
+    )
+
+
 def _eavesdropper(
     config: Config,
     setup: RunSetup,
@@ -995,6 +1030,12 @@ def git_state(directory: Path) -> tuple[str | None, bool | None]:
 def _harness_git_state() -> tuple[str | None, bool | None]:
     """The git state of the harness code, read once per process."""
     return git_state(Path(__file__).parent)
+
+
+def harness_state() -> tuple[str | None, bool | None]:
+    """The git commit of the harness code and whether its checkout was dirty, as
+    every record of this process has them."""
+    return _harness_git_state()
 
 
 def run_id(batch: str, run_index: int) -> str:
