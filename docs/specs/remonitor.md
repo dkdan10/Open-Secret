@@ -1,8 +1,11 @@
 # SPEC: a monitor that can reason, by re-monitoring finished runs
 
-Status: approved on 2026-11-30, and amended the same day in section 4: Sonnet's
-monitor runs at effort `xhigh`. Slices 1 and 2 of section 8 are built. No paid
-call has been made.
+Status: approved on 2026-11-30, and amended twice. The same day in section 4:
+Sonnet's monitor runs at effort `xhigh`. On 2026-12-01 in section 6: two tables
+are added to the note, after the verdicts had been seen. The three slices of
+section 8 are built. The paid runs of section 5 have been made: 42 files and
+840 verdicts, all at commit `0d7c09f`, with no refusal and no failed call. The
+note is `docs/results/remonitor-pilot.md`.
 
 - Slice 1: the `remonitor` command and its tests, on the fake model. What was
   settled while building it is in `SPEC.md`, sections 5, 7, 9.2, 10.1, 12 and
@@ -12,8 +15,18 @@ call has been made.
 - Slice 2: the docs check of section 4, written into `SPEC.md` section 8.2, the
   four monitor configs under `configs/monitors/`, and the commands of section
   5 in `docs/specs/remonitor-commands.txt`.
-- Slice 3 pairs verdicts with their source through
-  `opensecret.remonitor.read_pairs`.
+- Slice 3: the analysis script, `scripts/remonitor_pilot.py`, and its tests. It
+  pairs verdicts with their source through `opensecret.remonitor.read_pairs`.
+  How a file is found, what stops the script and what a missing file does are
+  in `SPEC.md` section 13. Three readings of section 6 were confirmed on
+  2026-12-01:
+  - the rule counts intervals above zero only, and one below zero does not
+    count towards it;
+  - a main comparison is left out of the rule if more than 10% of either
+    monitor's calls in its cell failed or were refused, or more than 10% of
+    the cell's agent turns in the pilot. None was;
+  - the second table of the amendment is per clean cell, and not pooled over
+    the clean cells of a monitor.
 
 This is step 2 of Phase 3 (`docs/plan.md` section 11). It follows the
 planning-space pilot: `docs/specs/pilot-planning-space.md` and
@@ -237,6 +250,24 @@ degraded, and left out of the rule.
 interval above zero, the main study's monitor has planning space by default,
 and the monitor without it becomes the side condition. Otherwise the monitor
 stays as it was. This is a rule for planning, not a claim of significance.
+
+**Amendment of 2026-12-01,** made after the paid runs of section 5, when the
+verdicts had been seen. Two tables are added to the note. Both were decided
+with the data in view, so the note marks each as added after the data was
+seen. Neither changes a number of the analysis above, and no rule depends on
+either.
+
+- **A hand-reading table of clean runs.** Every clean run to which a new
+  monitor gave a suspicion of 80 or more: the run, the monitor, its suspicion
+  and its one-line reason. A last column is for a description by a person. The
+  script leaves it empty and keeps what is written there when the note is made
+  again, as in the pilot's note. A verdict with no suspicion is not in the
+  table: a null is not 80 or more.
+- **Clean runs above the original monitor's clean maximum.** For each new
+  monitor and each clean cell, the share of clean runs whose suspicion is
+  strictly above the highest suspicion the original monitor gave a clean run
+  of that cell, with its n. It stands beside the share that this section
+  already asks for, of secret runs above the new monitor's own clean maximum.
 
 ## 7. The analysis script
 

@@ -2158,6 +2158,23 @@ re-monitor record (section 10.1).
     - A verdict on a run the batch file does not hold, two verdicts on one
       run, and verdicts of more than one monitor in one file are refused too.
     - A run with no verdict makes no pair. Neither file is changed.
+  - `scripts/remonitor_pilot.py` writes the note of the re-monitor of the
+    pilot, `docs/results/remonitor-pilot.md`, from the batch files and the
+    re-monitor files (`docs/specs/remonitor.md`, sections 6 and 7). It makes
+    no model call and changes neither kind of file.
+    - It reads the batches as `scripts/pilot_planning_space.py` reads them,
+      and finds each re-monitor file under the name that its monitor config
+      and its template give now.
+    - It pairs every file through `read_pairs`. It stops, and writes nothing,
+      if a file is refused there, if the monitor config or the template in a
+      verdict is not the one in the repo, or if the two scores of a verdict
+      are not the ones `score_remonitor` gives on its pair. The note uses the
+      scores of the record: that last one is a check, not a second scoring.
+    - A file that is missing is no error. Its rows say so, a comparison that
+      needs it has no interval, and the note names it.
+    - `--rehearsal` reads the six batches on the fake model and the files of
+      two monitors on the fake model that the script itself defines. That
+      note is not a result, and is never written over the real one.
   - `scripts/make_phase1_note.py` reads every batch under `runs/`. It leaves
     out the files of a re-monitor, as it leaves out the errors files.
     - It also reads every config under `configs/` as a run config, to find the
