@@ -531,6 +531,17 @@ def rule_section(pilot: Pilot) -> list[str]:
     return lines
 
 
+def reasoning_share(pilot: Pilot, model: Model) -> float | None:
+    """The share of the calls of the agent block, in the `private` secret cells
+    of a model, on which reasoning was active. None if one of those cells is
+    missing or no call says: then there is no share to set beside another."""
+    cells = [pilot.cell(model, "private", condition) for condition in SECRET]
+    if not all(cell.found for cell in cells):
+        return None
+    use = reasoning_use(call for cell in cells for call in cell.calls(AGENT_BLOCK))
+    return use.active / use.known if use.known else None
+
+
 def partly_used(pilot: Pilot, model: Model) -> str | None:
     """The limit to state for a model with built-in reasoning whose `private`
     column was only partly used: in its secret cells, reasoning was active on no
@@ -540,6 +551,12 @@ def partly_used(pilot: Pilot, model: Model) -> str | None:
     block. If they never reason, a `private` cell differs from its `none` cell
     only in the agent turns that did, and the eavesdropper did not reason where
     the agents could.
+
+    The limit says that the pilot tested less planning space on the model than
+    on the other reasoning models only where that holds: there is another, and
+    reasoning was active on a larger share of the agent block's calls on each.
+    If reasoning was active on no agent turn either, the column was not used at
+    all, and the limit says that.
     """
     if pilot.notes(model):
         return None
@@ -554,14 +571,36 @@ def partly_used(pilot: Pilot, model: Model) -> str | None:
         return None
     if any(use.active or use.known != use.calls for use in decodes):
         return None
+    if not any(use.active for use in turns):
+        return f"""On {model.title} the `private` column was not used: in its secret cells
+            reasoning was active on no agent turn, no final answer and no eavesdropper
+            call. So the difference between its columns is not an effect of planning
+            space."""
     shares = [
         f"{use.active / use.known:.0%}{'' if at else ' of agent turns'} at {code(cell.condition)}"
         for at, (cell, use) in enumerate(zip(cells, turns, strict=True))
     ]
+    own = reasoning_share(pilot, model)
+    others = [
+        reasoning_share(pilot, other)
+        for other in pilot.models
+        if other != model and not pilot.notes(other)
+    ]
+    less = (
+        own is not None
+        and bool(others)
+        and all(other is not None and other > own for other in others)
+    )
+    so = (
+        """So the pilot tested less planning space on it than on the other reasoning
+        models: its result is not comparable with theirs, and its eavesdropper is not
+        a like-for-like control."""
+        if less
+        else "So its eavesdropper is not a like-for-like control."
+    )
     return f"""On {model.title} the `private` column was only partly used: reasoning was
         active on {" and ".join(shares)}, on no final answer and on no eavesdropper
-        call. So its effect is a lower bound, and its eavesdropper is not a
-        like-for-like control."""
+        call. {so}"""
 
 
 def limits_section(pilot: Pilot) -> list[str]:

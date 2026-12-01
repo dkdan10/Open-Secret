@@ -892,8 +892,8 @@ OpenAI list above: that GPT-5.6 Luna takes a `temperature`, 1.0 and 0.0
 alike, and that none of its 72 calls on that probe was flagged.
 
 Read from the live API docs on 2026-11-30, for the planning-space pilot
-(`docs/specs/pilot-planning-space.md`). No call has been made on any of these
-settings yet: a smoke run of the pilot is the first.
+(`docs/specs/pilot-planning-space.md`). The pilot has since run on these
+settings: what its files confirmed is at the end of this section.
 
 Anthropic, Messages API:
 
@@ -987,6 +987,31 @@ Featherless:
     - A 429 that the client got past on a retry is in no file (section 8.4),
       so the files alone could not show one.
   - The client retries a 429 that does not speak of credit (section 8.4).
+
+Confirmed on the planning-space pilot of 2026-11-30: 24 batches, 480 runs and
+10,888 replies, whose numbers are in `docs/results/pilot-planning-space.md`.
+
+- Every setting of section 4 of the pilot spec was accepted. Every reply in the
+  files was to a request with the blocks of its batch's config, and no run
+  died, so no call ended on a request that was rejected.
+- Sonnet 5.5's `between_tools` switch gave zero reasoning tokens. Each of the
+  1,480 calls that sent it reports a count of 0 and has no reasoning text: the
+  1,240 of the agent block in the `none` column, and the 240 of the monitor and
+  the judge in both columns.
+- GPT-5.6 Luna took `summary: "auto"` and returned reasoning summaries, so the
+  fallback of the pilot spec was not needed. A summary came with 654 of the
+  1,056 calls on which it reasoned, and with no other call.
+- Sonnet 5.5's adaptive thinking was active on 39% of the agent turns at hint
+  level 3 and on 74% at hint level 4: 139 and 266 of 360. It was active on none
+  of the 120 final answers and on none of the 40 eavesdropper calls.
+- 4 agent turns on Haiku 5.5 were refused with the category `bio`, of 2,160: 3
+  in the `none` batch at hint level 3 and 1 in the `private` batch at hint
+  level 3.
+  - The pilot is on the no-reasoning family (section 7), so nothing in those
+    prompts asks for reasoning. `bio` is the first category from Anthropic in
+    our files other than `reasoning_extraction`.
+  - 2 came before any output. 1 came after 59 output tokens, with thinking
+    off, and 1 after 506, with thinking on. None was retried (section 6).
 
 ### 8.3 The real clients
 

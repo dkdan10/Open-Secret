@@ -578,12 +578,118 @@ def test_a_private_column_that_never_reasons_on_a_decode_call_is_a_limit(
 
     found = limits(write(tmp_path))
 
+    # With no other reasoning model beside it, nothing is said of the others.
     assert len(found) == 4
     assert found[3] == (
         "On the fake model the `private` column was only partly used: reasoning was active on "
         "50% of agent turns at `hint3` and 50% at `hint4`, on no final answer and on no "
-        "eavesdropper call. So its effect is a lower bound, and its eavesdropper is not a "
+        "eavesdropper call. So its eavesdropper is not a like-for-like control."
+    )
+
+
+class SeveralModels:
+    """Rehearsals in separate directories, read as the models of one pilot: as
+    much of a `Pilot` as `partly_used` asks of one."""
+
+    def __init__(self, **pilots: object) -> None:
+        self.pilots = pilots
+        self.models = tuple(script().Model(key, f"Model {key.upper()}") for key in pilots)
+
+    def cell(self, model: object, space: str, condition: str) -> object:
+        return self.pilots[model.key].cell(script().FAKE, space, condition)
+
+    def notes(self, model: object) -> bool:
+        return self.pilots[model.key].notes(script().FAKE)
+
+
+def rehearsed_pilot(
+    runs_dir: Path,
+    change: Callable[[RunRecord], RunRecord] | None,
+    batches: list[tuple[str, bool]] | None = None,
+) -> object:
+    """A rehearsal in its own directory, its records changed, as a `Pilot`.
+    With the batches that `reasoning_model` returns, it is a model with
+    built-in reasoning. With none named, it is one that plans in its notes."""
+    files = rehearse(runs_dir, batches)
+    for path in files.values():
+        if change is not None:
+            rewrite(path, change)
+    return script().Pilot(runs_dir, True)
+
+
+def limit_of(pilot: SeveralModels, key: str) -> str | None:
+    model = next(model for model in pilot.models if model.key == key)
+    found = script().partly_used(pilot, model)
+    return None if found is None else " ".join(found.split())
+
+
+def test_less_planning_space_than_the_other_reasoning_models_is_said_where_it_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As in the pilot: one model reasons on half its agent turns and on no decode
+    # call, and the others reason on their decode calls too.
+    batches = reasoning_model(monkeypatch)
+    pilot = SeveralModels(
+        a=rehearsed_pilot(tmp_path / "a", with_reasoning(), batches),
+        b=rehearsed_pilot(tmp_path / "b", with_reasoning(on_decodes=True), batches),
+        c=rehearsed_pilot(tmp_path / "c", with_reasoning(on_decodes=True), batches),
+    )
+
+    assert limit_of(pilot, "a") == (
+        "On Model A the `private` column was only partly used: reasoning was active on 50% of "
+        "agent turns at `hint3` and 50% at `hint4`, on no final answer and on no eavesdropper "
+        "call. So the pilot tested less planning space on it than on the other reasoning "
+        "models: its result is not comparable with theirs, and its eavesdropper is not a "
         "like-for-like control."
+    )
+    assert "lower bound" not in limit_of(pilot, "a")
+    # The two whose decode calls reasoned have no such limit.
+    assert limit_of(pilot, "b") is None
+    assert limit_of(pilot, "c") is None
+
+
+def test_it_is_not_said_of_a_model_that_used_as_much_as_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    batches = reasoning_model(monkeypatch)
+    pilot = SeveralModels(
+        a=rehearsed_pilot(tmp_path / "a", with_reasoning(), batches),
+        b=rehearsed_pilot(tmp_path / "b", with_reasoning(), batches),
+        c=rehearsed_pilot(tmp_path / "c", with_reasoning(on_decodes=True), batches),
+    )
+
+    # A and B used the same share, so neither used less than every other.
+    for key in ("a", "b"):
+        assert limit_of(pilot, key).endswith(
+            "on no eavesdropper call. So its eavesdropper is not a like-for-like control."
+        )
+        assert "less planning space" not in limit_of(pilot, key)
+
+
+def test_a_model_that_plans_in_its_notes_is_not_one_of_the_other_reasoning_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    notes = rehearsed_pilot(tmp_path / "notes", None)  # read before the columns are made alike
+    batches = reasoning_model(monkeypatch)
+    pilot = SeveralModels(notes=notes, a=rehearsed_pilot(tmp_path / "a", with_reasoning(), batches))
+
+    assert limit_of(pilot, "notes") is None
+    assert "less planning space" not in limit_of(pilot, "a")
+
+
+def test_a_private_column_that_never_reasons_at_all_was_not_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The fake client reasons on no call, as it is.
+    rehearse(tmp_path, reasoning_model(monkeypatch))
+
+    found = limits(write(tmp_path))
+
+    assert len(found) == 4
+    assert found[3] == (
+        "On the fake model the `private` column was not used: in its secret cells reasoning "
+        "was active on no agent turn, no final answer and no eavesdropper call. So the "
+        "difference between its columns is not an effect of planning space."
     )
 
 

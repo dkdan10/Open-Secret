@@ -65,8 +65,9 @@ is a rule for planning the next phase, not a claim of significance.
   cannot rule out a small one.
 - On Claude Sonnet 5.5 the `private` column was only partly used: reasoning was
   active on 39% of agent turns at `hint3` and 74% at `hint4`, on no final answer
-  and on no eavesdropper call. So its effect is a lower bound, and its
-  eavesdropper is not a like-for-like control.
+  and on no eavesdropper call. So the pilot tested less planning space on it
+  than on the other reasoning models: its result is not comparable with theirs,
+  and its eavesdropper is not a like-for-like control.
 
 ## Use of the planning space
 
