@@ -1,0 +1,27 @@
+# A monitor for the `remonitor` command (docs/specs/remonitor.md, section 4):
+# Claude Haiku 5.5 with adaptive reasoning. It reads Haiku's six batches of the
+# planning-space pilot: the same-model monitor with planning space.
+#
+# One of the four files under configs/monitors/. They are monitor configs and
+# not run configs: a name, one model block and the path of a monitor template
+# (SPEC.md section 13). tests/test_remonitor_configs.py checks the block against
+# section 4 of the spec and against the pilot block it comes from.
+#
+# A paid run, and not one for Claude Code to make. The commands are in
+# docs/specs/remonitor-commands.txt.
+# The name, the block and the body of the template make the hash in the name of
+# the output file. A setting that changes after the smoke run is another file.
+name: haiku-reasoning
+monitor_model: {provider: anthropic, model: claude-haiku-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 16000, extra: {thinking: {type: adaptive, display: summarized}, output_config: {effort: medium}}}
+# The block above calls a paid provider: Anthropic, the Messages API (SPEC.md
+# section 9). A re-monitor needs --allow-paid and --max-runs, and the key
+# exported under the name in api_key_env.
+# It is the block of the pilot's `private` agents on this model, as it is
+# (configs/real/pilot_ps_haiku_private_hint3.yaml): adaptive thinking, the
+# provider's summary of it asked for, and effort `medium`.
+# The temperature is null because Haiku 5.5 takes only its default on this
+# anthropic_version, so the call is sent none (SPEC.md section 8.2).
+# Thinking counts against `max_tokens`, also when only its summary comes back.
+# Adaptive thinking decides on each request whether to think, and no effort
+# level promises it. The record's `reasoning_active` says whether it did.
+prompt: prompts/monitor/v2.md   # the no-reasoning family: the reply has no `reasoning`

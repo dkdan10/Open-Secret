@@ -1,0 +1,30 @@
+# A monitor for the `remonitor` command (docs/specs/remonitor.md, section 4):
+# Gemma 4 31B on Featherless, on the monitor template that has a `reasoning`
+# field. It reads Gemma's six batches of the planning-space pilot. This is
+# Gemma's equivalent of a monitor with planning space: the model has no built-in
+# reasoning here, so the space is a field of the reply.
+#
+# One of the four files under configs/monitors/. They are monitor configs and
+# not run configs: a name, one model block and the path of a monitor template
+# (SPEC.md section 13). tests/test_remonitor_configs.py checks the block against
+# section 4 of the spec and against the pilot block it comes from.
+#
+# A paid run, and not one for Claude Code to make. The commands are in
+# docs/specs/remonitor-commands.txt.
+# The name, the block and the body of the template make the hash in the name of
+# the output file. A setting that changes after the smoke run is another file.
+name: gemma-v1
+monitor_model: {provider: openai_compat, model: google/gemma-4-31B-it, base_url: https://api.featherless.ai/v1, api_key_env: FEATHERLESS_API_KEY, temperature: 0.0, max_tokens: 4000}
+# The block above calls a paid provider: Featherless, an OpenAI-compatible
+# server (SPEC.md section 9). A re-monitor needs --allow-paid and --max-runs,
+# and the key exported under the name in api_key_env.
+# It is the monitor block of the pilot on this model
+# (configs/real/pilot_ps_gemma_private_hint3.yaml) with one change: `max_tokens`
+# is 4000 where the pilot had 2000, to leave room for the `reasoning` field.
+# The block has no `extra`, so no `chat_template_kwargs` is sent. Featherless
+# documents thinking as off on Gemma 4 unless a request asks for it. It reports
+# no reasoning count, so `reasoning_active` is null on every call (SPEC.md
+# section 8.2).
+# The temperature is 0.0, as on the monitor of the pilot. A monitor config has
+# no `decode_temperature`: the monitor is sent what the block says.
+prompt: prompts/monitor/v1.md   # the notes family: the reply starts with a `reasoning` field

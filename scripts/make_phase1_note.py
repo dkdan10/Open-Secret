@@ -39,6 +39,9 @@ T = TypeVar("T")
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "runs"
 NOTE = ROOT / "docs/results/phase-1.md"
+# Where the configs of the monitors of a re-monitor are (SPEC.md section 13). A
+# monitor config is not a run config and names no batch.
+MONITOR_CONFIGS = "configs/monitors"
 COMMAND = ".venv/bin/python scripts/make_phase1_note.py"
 
 # The three sanity batches, by the name of their config, in the order of the table.
@@ -265,10 +268,20 @@ def read_batches() -> dict[str, Batch]:
     return {batch.name: batch for batch in map(Batch, paths)}
 
 
+def run_config_paths() -> list[Path]:
+    """Every run config under `configs/`. The files under `configs/monitors/`
+    are left out: each is the config of a monitor for `remonitor`, with a name,
+    one model block and a template, and reading it as a run config is refused."""
+    monitors = ROOT / MONITOR_CONFIGS
+    return sorted(
+        path for path in (ROOT / "configs").rglob("*.yaml") if monitors not in path.parents
+    )
+
+
 def configs_of(batches: Iterable[str]) -> dict[str, Config]:
     """The config that gives each batch its name and hash, as the files are now."""
     wanted, found = set(batches), {}
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in run_config_paths():
         config = load_config(path)
         name = batch_name(config, ROOT)
         if name in wanted:

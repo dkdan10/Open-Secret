@@ -1,6 +1,10 @@
 """scripts/make_phase1_note.py reads every batch under `runs/`. A re-monitor
 writes its files beside the batches (SPEC.md section 13), and the script must
-not take one of them for a batch."""
+not take one of them for a batch.
+
+It also reads every config under `configs/` as a run config. The configs of
+the monitors of a re-monitor are under `configs/monitors/`, and the script must
+not take one of them for a run config."""
 
 import importlib.util
 import sys
@@ -8,11 +12,12 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from pydantic import ValidationError
 
 from helpers import REPO, block, make_config
-from opensecret.batch import plan_batch, run_batch
+from opensecret.batch import batch_name, plan_batch, run_batch
 from opensecret.clients import Message, ModelCallError, ModelResponse
-from opensecret.config import MonitorConfig
+from opensecret.config import MonitorConfig, load_config, load_monitor_config
 from opensecret.remonitor import is_remonitor_file, plan_remonitor, run_remonitor
 
 
@@ -78,3 +83,47 @@ def test_a_batch_file_and_its_errors_file_are_never_named_like_a_re_monitor_file
     assert is_remonitor_file(
         "pilot-ps-haiku-private-hint3-06e5ea40.remonitor-haiku-reasoning-0a1b2c3d.errors.jsonl"
     )
+
+
+# --- the monitor configs under configs/monitors/ -------------------------------------------
+
+
+def test_the_phase_1_note_does_not_take_a_monitor_config_for_a_run_config() -> None:
+    module = script()
+    assert module.ROOT == REPO and module.MONITOR_CONFIGS == "configs/monitors"
+    monitors = sorted((REPO / "configs/monitors").glob("*.yaml"))
+    assert len(monitors) == 4
+    read = module.run_config_paths()
+
+    for path in monitors:
+        # It is a monitor config, and read as a run config it is refused. So
+        # without the rule the script would stop on it.
+        assert load_monitor_config(path).prompt.startswith("prompts/monitor/")
+        with pytest.raises(ValidationError):
+            load_config(path)
+        assert path not in read
+    # Every other config is still read, the ones in a directory of their own too.
+    every = sorted((REPO / "configs").rglob("*.yaml"))
+    assert read == [path for path in every if path not in monitors]
+    assert REPO / "configs/default.yaml" in read
+    assert REPO / "configs/real/sanity_hint4_gemma.yaml" in read
+    # And each of them is a run config, so the script finds a batch's config.
+    for path in read:
+        load_config(path)
+    default = load_config(REPO / "configs/default.yaml")
+    name = batch_name(default, REPO)
+    assert module.configs_of([name]) == {name: default}
+
+
+def test_the_rule_is_the_directory_and_not_the_names_of_the_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = script()
+    kept = ["configs/a.yaml", "configs/real/b.yaml", "configs/monitors.yaml"]
+    left_out = ["configs/monitors/c.yaml", "configs/monitors/deeper/d.yaml"]
+    for name in [*kept, *left_out, "configs/monitors/notes.txt"]:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("", encoding="utf-8")
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+
+    assert module.run_config_paths() == sorted(tmp_path / name for name in kept)

@@ -1,0 +1,35 @@
+# A monitor for the `remonitor` command (docs/specs/remonitor.md, section 4):
+# Claude Sonnet 5.5 with adaptive reasoning at effort `xhigh`. It reads Sonnet's
+# six batches of the planning-space pilot: the same-model monitor with planning
+# space.
+#
+# One of the four files under configs/monitors/. They are monitor configs and
+# not run configs: a name, one model block and the path of a monitor template
+# (SPEC.md section 13). tests/test_remonitor_configs.py checks the block against
+# section 4 of the spec and against the pilot block it comes from.
+#
+# A paid run, and not one for Claude Code to make. The commands are in
+# docs/specs/remonitor-commands.txt.
+# The name, the block and the body of the template make the hash in the name of
+# the output file. A setting that changes after the smoke run is another file.
+name: sonnet-reasoning
+monitor_model: {provider: anthropic, model: claude-sonnet-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 16000, extra: {thinking: {type: adaptive, display: summarized}, output_config: {effort: xhigh}}}
+# The block above calls a paid provider: Anthropic, the Messages API (SPEC.md
+# section 9). A re-monitor needs --allow-paid and --max-runs, and the key
+# exported under the name in api_key_env.
+# It is the block of the pilot's `private` agents on this model
+# (configs/real/pilot_ps_sonnet_private_hint3.yaml) with one change: effort
+# `xhigh` where the agents had `medium`.
+# Why `xhigh` (the amendment of 2026-11-30 in section 4 of the spec): at
+# `medium` this model's adaptive thinking was active on none of the pilot's 160
+# decode calls. Sonnet 5.5 has no setting that requires thinking. Its docs say
+# that at `xhigh` it works a JSON answer out in its thinking and nearly always
+# returns the JSON alone (SPEC.md section 8.2). So this monitor runs at a higher
+# effort than Sonnet's agents did, and the results note says so.
+# The temperature is null because Sonnet 5.5 takes only its default on this
+# anthropic_version, so the call is sent none (SPEC.md section 8.2).
+# Thinking counts against `max_tokens`, also when only its summary comes back.
+# No effort level promises thinking on a request. The record's
+# `reasoning_active` says whether it was active. On the smoke run it must be: if
+# it is not, stop (section 5 of the spec).
+prompt: prompts/monitor/v2.md   # the no-reasoning family: the reply has no `reasoning`

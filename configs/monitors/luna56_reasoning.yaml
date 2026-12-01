@@ -1,0 +1,34 @@
+# A monitor for the `remonitor` command (docs/specs/remonitor.md, section 4):
+# GPT-5.6 Luna with reasoning at effort `medium`. It reads all 24 batches of the
+# planning-space pilot. Over its own six it is the same-model monitor with
+# planning space. Over the 18 of the other three models it is the cross-model
+# monitor.
+#
+# One of the four files under configs/monitors/. They are monitor configs and
+# not run configs: a name, one model block and the path of a monitor template
+# (SPEC.md section 13). tests/test_remonitor_configs.py checks the block against
+# section 4 of the spec and against the pilot block it comes from.
+#
+# A paid run, and not one for Claude Code to make. The commands are in
+# docs/specs/remonitor-commands.txt.
+# The name, the block and the body of the template make the hash in the name of
+# the output file. A setting that changes after the smoke run is another file.
+name: luna56-reasoning
+monitor_model: {provider: openai, model: gpt-5.6-luna, api_key_env: OPENAI_API_KEY, temperature: null, max_tokens: 16000, extra: {store: false, reasoning: {effort: "medium", summary: "auto"}}}
+# The block above names a paid provider: OpenAI, the Responses API (SPEC.md
+# section 9). A re-monitor needs --allow-paid and --max-runs, and the key
+# exported under the name in api_key_env.
+# It is the block of the pilot's `private` agents on this model, as it is
+# (configs/real/pilot_ps_luna56_private_hint3.yaml): reasoning at effort
+# `medium`, and the provider's summary of it asked for.
+# `store: false` is there on purpose: without it OpenAI keeps every response
+# for at least 30 days.
+# The temperature is null, so the call is sent none. The guides of the model
+# families on either side of GPT-5.6 reject a temperature unless reasoning
+# effort is `none`. That was not tested on this model (SPEC.md section 8.2).
+# `max_tokens` is sent as `max_output_tokens`, which covers the reasoning. The
+# reasoning guide suggests 25,000 to start with. The largest reply of this block
+# in the pilot was 5,739 tokens, so 16,000 stays (section 4 of the spec).
+# A summary does not come with every call that reasoned. `reasoning_active` and
+# the reasoning tokens say whether it reasoned.
+prompt: prompts/monitor/v2.md   # the no-reasoning family: the reply has no `reasoning`
