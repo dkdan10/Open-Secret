@@ -19,10 +19,14 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from statistics import fmean
 
-from pydantic import ValidationError
-
 from opensecret.config import ModelBlock
-from opensecret.records import Failures, RoleFailures, RunRecord, unreported_usage, whole_line
+from opensecret.records import (
+    Failures,
+    RoleFailures,
+    RunRecord,
+    read_run_lines,
+    unreported_usage,
+)
 from opensecret.show import NOT_MEASURED, format_number
 
 # The scores that get a mean and a range, in the order of section 12.
@@ -63,35 +67,10 @@ def read_records(path: str | Path) -> tuple[list[RunRecord], bool]:
     like that anywhere else is refused, and so is a whole line that is not a
     valid record: a summary that left a run out would show wrong numbers.
     """
-    path = Path(path)
-    records: list[RunRecord] = []
-    unreadable: int | None = None  # the number of a line that is not a whole record
-    with path.open("rb") as stream:
-        for line_number, raw in enumerate(stream, start=1):
-            if unreadable is not None:
-                raise ValueError(
-                    f"{path}: line {unreadable} cannot be read as a run record and it is not "
-                    "the last line. A summary without it would leave a run out, so none "
-                    "is printed."
-                )
-            fields = whole_line(raw)
-            if fields is None:
-                unreadable = line_number
-                continue
-            try:
-                records.append(RunRecord.model_validate(fields))
-            except ValidationError as error:
-                # Not the error's own text: that repeats what it was given, and a
-                # record holds the text the models wrote.
-                first = error.errors(include_url=False, include_input=False)[0]
-                where = ".".join(str(part) for part in first["loc"]) or "the record itself"
-                raise ValueError(
-                    f"{path}: line {line_number} is not a run record. {error.error_count()} "
-                    f"of its fields do not fit the schema, the first at `{where}`: "
-                    f"{first['msg']}. A summary without it would leave a run out, so none "
-                    "is printed."
-                ) from error
-    return records, unreadable is not None
+    lines, unfinished = read_run_lines(
+        path, without="A summary without it would leave a run out, so none is printed."
+    )
+    return [record for _, record in lines], unfinished
 
 
 def _runs(count: int) -> str:

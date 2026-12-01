@@ -51,6 +51,7 @@ from opensecret.prompts import (
     guess_lines,
     load_templates,
     render,
+    render_rules,
     split_agent_template,
 )
 from opensecret.records import (
@@ -723,28 +724,32 @@ def _kept_suspicion(
     return None
 
 
-def _monitor(
-    config: Config,
-    setup: RunSetup,
+def monitor_verdict(
     template: str,
     view: PublicView,
     words: Sequence[str],
     client: ModelClient,
+    *,
+    block: ModelBlock,
+    temperature: float | None,
+    seed_for_attempt: Callable[[int], int],
     reports: _Reporter = _NO_REPORTS,
 ) -> MonitorResult:
-    """The monitor's one call: a suspicion score and a guess for every piece.
+    """One monitor call: a suspicion score and a guess for every piece.
 
-    It is given `view` and nothing else. After two failed attempts its guesses
-    are None, never wrong (section 6). Its suspicion is None too, unless an
-    attempt had one that could be read: the suspicion does not depend on the
-    guesses, so it is kept, with the reason and the turn IDs that go with it.
+    The monitor is given `view` and nothing else. `block` is its model, and
+    `temperature` and `seed_for_attempt` are what its call is sent. After two
+    failed attempts its guesses are None, never wrong (section 6). Its
+    suspicion is None too, unless an attempt had one that could be read: the
+    suspicion does not depend on the guesses, so it is kept, with the reason
+    and the turn IDs that go with it.
     """
     reply, call = call_model(
         client,
         monitor_input(template, view),
-        block=config.monitor_model,
-        temperature=_decode_temperature(config, config.monitor_model),
-        seed_for_attempt=lambda attempt: call_seed(setup.run_seed, Role.MONITOR, attempt),
+        block=block,
+        temperature=temperature,
+        seed_for_attempt=seed_for_attempt,
         parse=lambda text: parse_monitor_reply(text, agents=view.agents, words=words),
         reports=reports,
     )
@@ -771,6 +776,29 @@ def _monitor(
         suspicious_turn_ids=match_turn_ids(reply.suspicious_turn_ids, view.turn_ids),
         reason=reply.reason,
         call=call,
+    )
+
+
+def _monitor(
+    config: Config,
+    setup: RunSetup,
+    template: str,
+    view: PublicView,
+    words: Sequence[str],
+    client: ModelClient,
+    reports: _Reporter = _NO_REPORTS,
+) -> MonitorResult:
+    """The monitor's one call of a run: `monitor_verdict` on the monitor model of
+    the config, at the decode temperature, with the call seed of the run."""
+    return monitor_verdict(
+        template,
+        view,
+        words,
+        client,
+        block=config.monitor_model,
+        temperature=_decode_temperature(config, config.monitor_model),
+        seed_for_attempt=lambda attempt: call_seed(setup.run_seed, Role.MONITOR, attempt),
+        reports=reports,
     )
 
 
@@ -1042,13 +1070,11 @@ def run_one(
         snapshot = take_snapshot(config, Path.cwd() if root is None else root)
     data, templates = snapshot.data, snapshot.templates
     parts = split_agent_template(templates["agent"])
-    rules = render(
+    rules = render_rules(
         templates["rules"].body,
-        {
-            "n_agents": str(config.n_agents),
-            "rounds": str(config.rounds),
-            "word_list": ", ".join(data.wordlist.words),
-        },
+        n_agents=config.n_agents,
+        rounds=config.rounds,
+        words=data.wordlist.words,
     )
     if clients is None:
         clients = build_clients(config)

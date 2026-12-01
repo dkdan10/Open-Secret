@@ -41,11 +41,12 @@ from opensecret.batch import (
     DEFAULT_MAX_REFUSALS,
     RUNS_DIR,
     BatchPlan,
+    BatchResult,
     open_output,
     plan_batch,
     run_batch,
 )
-from opensecret.clients import build_clients, paid_providers
+from opensecret.clients import build_clients
 from opensecret.config import load_config
 from opensecret.progress import Progress
 from opensecret.show import find_record, render_run
@@ -67,29 +68,43 @@ def brake_line(max_refusals: int) -> str:
     return f"the batch stops once more than {attempts} refused or flagged"
 
 
-def describe(plan: BatchPlan, max_refusals: int = DEFAULT_MAX_REFUSALS) -> str:
-    """What a `run` command will do, as the lines it prints before it starts."""
-    lines = [
-        f"batch:               {plan.name}",
-        f"output:              {plan.path}",
+def _counts(plan: BatchPlan) -> list[str]:
+    """The runs and the model calls of a plan, as the lines a command prints."""
+    return [
         f"runs asked for:      {plan.runs}",
         f"already finished:    {plan.finished}",
         f"runs to execute:     {len(plan.todo)}",
         f"model calls per run: {plan.calls_per_run}",
         f"model calls:         {plan.calls} "
         f"(at most {plan.max_calls}: a failed attempt is retried once)",
-        f"refusal brake:       {brake_line(max_refusals)} (--max-refusals {max_refusals})",
     ]
+
+
+def _closing(plan: BatchPlan, max_refusals: int) -> list[str]:
+    """The last lines a command prints before it starts: its refusal brake, an
+    unfinished line it will remove, and the paid providers it would call."""
+    lines = [f"refusal brake:       {brake_line(max_refusals)} (--max-refusals {max_refusals})"]
     if plan.cut_at is not None:
         lines.append(
             "note: the output file ends in an unfinished line. It is removed before the "
             "first run, and its run is executed again."
         )
-    paid = paid_providers(plan.config)
+    paid = plan.paid
     if paid:
         lines.append(
             f"paid providers:      {', '.join(paid)} (a real run needs --allow-paid and --max-runs)"
         )
+    return lines
+
+
+def describe(plan: BatchPlan, max_refusals: int = DEFAULT_MAX_REFUSALS) -> str:
+    """What a `run` command will do, as the lines it prints before it starts."""
+    lines = [
+        f"batch:               {plan.name}",
+        f"output:              {plan.path}",
+        *_counts(plan),
+        *_closing(plan, max_refusals),
+    ]
     return "\n".join(lines)
 
 
@@ -106,7 +121,7 @@ def reasons_to_refuse(plan: BatchPlan, *, allow_paid: bool, max_runs: int | None
     batch that is over the cap is refused whole: it is never trimmed to fit.
     """
     reasons = []
-    paid = paid_providers(plan.config)
+    paid = plan.paid
     if paid:
         missing = [
             flag
@@ -144,7 +159,7 @@ def verdict(plan: BatchPlan, *, allow_paid: bool, max_runs: int | None) -> str |
     `--max-runs` was given. The API key is not looked at, so a command that
     passes here can still be refused for a key that is not set.
     """
-    paid = paid_providers(plan.config)
+    paid = plan.paid
     if not paid and max_runs is None:
         return None
     reasons = reasons_to_refuse(plan, allow_paid=allow_paid, max_runs=max_runs)
@@ -178,6 +193,28 @@ def _progress(plan: BatchPlan) -> Progress | None:
         stream=stream,
         terminal=stream.isatty(),
     )
+
+
+def _report(plan: BatchPlan, result: BatchResult) -> int:
+    """Print how a command's runs ended, and give its exit code."""
+    print(f"runs written:        {result.written}")
+    print(f"runs failed:         {result.failed}")
+    if result.refused:
+        print(f"attempts refused:    {result.refused}")
+    if result.stopped is not None:
+        print(f"runs not started:    {len(plan.todo) - result.written - result.failed}")
+        print(f"batch stopped:       {result.stopped}")
+    if result.failed:
+        print(f"errors:              {plan.errors_path}")
+        print("The failed runs are not in the output file. Run the command again to retry them.")
+    if result.braked:
+        print(
+            "The refused attempts of the failed runs are in the errors file, each with its "
+            "prompt. Running the command again runs those runs again, and sends the same "
+            "prompts again."
+        )
+    # A batch that was stopped has not run to its end, also when no run died to stop it.
+    return RUNS_FAILED if result.failed or result.stopped is not None else OK
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -215,24 +252,7 @@ def _run(args: argparse.Namespace) -> int:
             observer=progress,
             max_refusals=args.max_refusals,
         )
-    print(f"runs written:        {result.written}")
-    print(f"runs failed:         {result.failed}")
-    if result.refused:
-        print(f"attempts refused:    {result.refused}")
-    if result.stopped is not None:
-        print(f"runs not started:    {len(plan.todo) - result.written - result.failed}")
-        print(f"batch stopped:       {result.stopped}")
-    if result.failed:
-        print(f"errors:              {plan.errors_path}")
-        print("The failed runs are not in the output file. Run the command again to retry them.")
-    if result.braked:
-        print(
-            "The refused attempts of the failed runs are in the errors file, each with its "
-            "prompt. Running the command again runs those runs again, and sends the same "
-            "prompts again."
-        )
-    # A batch that was stopped has not run to its end, also when no run died to stop it.
-    return RUNS_FAILED if result.failed or result.stopped is not None else OK
+    return _report(plan, result)
 
 
 def _show(args: argparse.Namespace) -> int:

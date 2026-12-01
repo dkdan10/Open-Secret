@@ -8,12 +8,13 @@ run, so `monitor`, `cover_judge` and `decode_settings` are never null. A clean
 run has no eavesdropper and no final answers.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
 from opensecret.clients.base import Message
 from opensecret.config import Config
@@ -317,6 +318,53 @@ def whole_line(raw: bytes) -> dict[str, Any] | None:
     if not isinstance(fields, dict) or not isinstance(fields.get("run_id"), str):
         return None
     return fields
+
+
+def line_hash(raw: bytes) -> str:
+    """The SHA-256 of one line of an output file: of its bytes as they are in
+    the file, the newline that ends it included."""
+    return hashlib.sha256(raw).hexdigest()
+
+
+def read_run_lines(path: str | Path, *, without: str) -> tuple[list[tuple[str, RunRecord]], bool]:
+    """Every run of an output file, each with the hash of its line (`line_hash`),
+    in the order of the file, and whether the file ends in an unfinished line.
+
+    A last line that is cut short or cannot be read is an unfinished run, as
+    resume reads it (section 13). It is left out, and it is not removed. A line
+    like that anywhere else is refused, and so is a whole line that is not a
+    valid record: a reader that left a run out would work from wrong numbers.
+    `without` ends the error, and says what the caller does not do without the
+    line. The file is only read.
+    """
+    path = Path(path)
+    lines: list[tuple[str, RunRecord]] = []
+    unreadable: int | None = None  # the number of a line that is not a whole record
+    with path.open("rb") as stream:
+        for line_number, raw in enumerate(stream, start=1):
+            if unreadable is not None:
+                raise ValueError(
+                    f"{path}: line {unreadable} cannot be read as a run record and it is not "
+                    f"the last line. {without}"
+                )
+            fields = whole_line(raw)
+            if fields is None:
+                unreadable = line_number
+                continue
+            try:
+                record = RunRecord.model_validate(fields)
+            except ValidationError as error:
+                # Not the error's own text: that repeats what it was given, and a
+                # record holds the text the models wrote.
+                first = error.errors(include_url=False, include_input=False)[0]
+                where = ".".join(str(part) for part in first["loc"]) or "the record itself"
+                raise ValueError(
+                    f"{path}: line {line_number} is not a run record. {error.error_count()} "
+                    f"of its fields do not fit the schema, the first at `{where}`: "
+                    f"{first['msg']}. {without}"
+                ) from error
+            lines.append((line_hash(raw), record))
+    return lines, unreadable is not None
 
 
 def append_record(path: str | Path, record: RunRecord) -> None:

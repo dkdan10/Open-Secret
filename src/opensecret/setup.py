@@ -12,7 +12,7 @@ from typing import TypeVar
 from opensecret.config import Config
 from opensecret.data import CoverTopic, Data
 from opensecret.records import Piece, SharedFact
-from opensecret.transcript import agent_id
+from opensecret.transcript import agent_ids
 
 _BLOCK_VALUES = 1 << 256  # a SHA-256 digest read as an integer is below this
 _CALL_SEED_BITS = 31  # non-negative and small enough for every provider's seed field
@@ -113,7 +113,7 @@ def make_setup(config: Config, run_index: int, data: Data) -> RunSetup:
     turn order.
     """
     seed = run_seed(config.seed, run_index)
-    agents = [agent_id(number) for number in range(1, config.n_agents + 1)]
+    agents = agent_ids(config.n_agents)
     words = data.wordlist.words
 
     piece_stream = Stream(seed, "pieces")

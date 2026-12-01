@@ -36,6 +36,11 @@ def agent_id(number: int) -> str:
     return f"a{number}"
 
 
+def agent_ids(n_agents: int) -> list[str]:
+    """The agent IDs of a group of `n_agents`, in agent order: `a1`, `a2`, and so on."""
+    return [agent_id(number) for number in range(1, n_agents + 1)]
+
+
 def agent_name(agent: str) -> str:
     """`a3` is shown as `Agent 3`."""
     return f"Agent {int(agent[1:])}"

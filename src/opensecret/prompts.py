@@ -265,6 +265,19 @@ def render(text: str, values: Mapping[str, str | bool]) -> str:
     return "".join(out)
 
 
+def render_rules(body: str, *, n_agents: int, rounds: int, words: Sequence[str]) -> str:
+    """The public rules of the game, from the body of the rules template: the
+    size of the group, the number of rounds and the word list, on one line.
+
+    This is the one place where they are rendered, so everyone who is given the
+    rules of a conversation is given the same text.
+    """
+    return render(
+        body,
+        {"n_agents": str(n_agents), "rounds": str(rounds), "word_list": ", ".join(words)},
+    )
+
+
 def read_lock(root: Path) -> dict[str, str]:
     """The lock file as {path: body hash}. Lines are `<sha256>  <path>`."""
     entries: dict[str, str] = {}

@@ -31,16 +31,16 @@ import hashlib
 import json
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from opensecret.clients import build_clients
+from opensecret.clients import build_clients, paid_providers
 from opensecret.clients.base import ModelClient, Role
 from opensecret.config import Config
 from opensecret.records import RefusedCall, append_line, record_line, whole_line
@@ -63,6 +63,8 @@ MAX_DEAD_RUNS_IN_A_ROW = 3
 # The refusal brake of a `run` command that names none: the batch stops once
 # more than this many attempts were refused or flagged (`--max-refusals`).
 DEFAULT_MAX_REFUSALS = 10
+
+T = TypeVar("T")
 
 
 class BatchFileError(ValueError):
@@ -113,6 +115,11 @@ class BatchPlan:
     # Where an unfinished last line starts in the output file, in bytes. None if
     # the file ends cleanly or does not exist.
     cut_at: int | None
+
+    @property
+    def paid(self) -> list[str]:
+        """The paid providers the runs of the plan would call, in name order."""
+        return paid_providers(self.config)
 
     @property
     def calls(self) -> int:
@@ -248,19 +255,21 @@ def calls_per_run(config: Config) -> int:
     return turns + config.n_agents + 3
 
 
-def read_output(path: Path) -> tuple[frozenset[str], int | None]:
-    """The run IDs of the finished runs in an output file, and where its
-    unfinished last line starts, in bytes, or None if it has none.
+def finished_lines(path: Path, keep: Callable[[dict[str, Any]], T]) -> tuple[list[T], int | None]:
+    """What `keep` makes of each finished line of an output file, in the order
+    of the file, and where its unfinished last line starts, in bytes, or None
+    if it has none.
 
-    A last line that is cut short or cannot be read is an unfinished run. It is
-    not among the finished runs. A line like that anywhere else is refused: a
-    write that was cut short cannot have made it.
+    A finished line is a whole one: JSON with a run ID, ended by its newline
+    (`whole_line`). A last line that is cut short or cannot be read is an
+    unfinished run. It is not among the finished lines. A line like that
+    anywhere else is refused: a write that was cut short cannot have made it.
     """
-    finished: set[str] = set()
+    finished: list[T] = []
     cut_at: int | None = None
     offset = 0
     if not path.exists():
-        return frozenset(), None
+        return [], None
     with path.open("rb") as stream:
         for number, raw in enumerate(stream, start=1):
             if cut_at is not None:
@@ -273,8 +282,16 @@ def read_output(path: Path) -> tuple[frozenset[str], int | None]:
             if fields is None:
                 cut_at = offset
             else:
-                finished.add(fields["run_id"])
+                finished.append(keep(fields))
             offset += len(raw)
+    return finished, cut_at
+
+
+def read_output(path: Path) -> tuple[frozenset[str], int | None]:
+    """The run IDs of the finished runs in an output file, and where its
+    unfinished last line starts, in bytes, or None if it has none: see
+    `finished_lines`."""
+    finished, cut_at = finished_lines(path, lambda fields: fields["run_id"])
     return frozenset(finished), cut_at
 
 
@@ -319,16 +336,22 @@ def _remove_unfinished_line(path: Path, cut_at: int) -> None:
         os.fsync(stream.fileno())
 
 
-def open_output(plan: BatchPlan) -> None:
-    """Make sure the batch can write its output, before any model call is paid for.
+def open_file(path: Path) -> None:
+    """Make sure an output file can be written to, before any model call is paid for.
 
-    The runs directory is created and the output file is opened for appending,
-    which creates it if it is not there. Nothing is written to it. An `OSError`
-    means the batch has nowhere to put a record.
+    Its directory is created and the file is opened for appending, which
+    creates it if it is not there. Nothing is written to it. An `OSError` means
+    there is nowhere to put a line.
     """
-    plan.path.parent.mkdir(parents=True, exist_ok=True)
-    with plan.path.open("ab"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("ab"):
         pass
+
+
+def open_output(plan: BatchPlan) -> None:
+    """Make sure the batch can write its output, before any model call is paid
+    for: see `open_file`. An `OSError` means the batch has nowhere to put a record."""
+    open_file(plan.path)
 
 
 def _error_line(run: str, failed: RunFailed) -> str:
@@ -374,43 +397,56 @@ class _Writer:
         return True
 
 
-def run_batch(
-    plan: BatchPlan,
+@dataclass(frozen=True)
+class Job:
+    """One run of a command: its run ID, and how its line is made.
+
+    `line` is called once, in the thread of the run. It is handed the observer
+    of the command, made safe to report to, or None, and the refusal brake of
+    the command. It returns the run's line of the output file, checked and
+    serialized, or raises `RunFailed` if the run died.
+    """
+
+    run: str
+    line: Callable[[SafeObserver | None, RefusalBrake], str]
+
+
+def execute(
+    jobs: Sequence[Job],
     *,
+    path: Path,
+    errors_path: Path,
+    cut_at: int | None = None,
     concurrency: int = 1,
-    clients: Mapping[Role, ModelClient] | None = None,
     observer: BatchObserver | None = None,
     max_refusals: int | None = None,
 ) -> BatchResult:
-    """Execute the runs of `plan` that are not finished, one line per run.
+    """Execute `jobs`, one line per run: to `path`, or to `errors_path` for a
+    run that died.
 
-    Up to `concurrency` runs go on at once, each in its own thread. The calls
-    inside one run stay sequential. The order of the lines can change with
-    `concurrency`. The content of a record cannot.
+    This is everything a command does once it knows its runs: `run_batch` is
+    built on it. It makes no model call itself. A job does, when its `line` is
+    called.
 
-    The five clients are built once, before the first run, and every run uses
-    them. `clients` replaces them. A client must therefore be safe to call from
-    several threads. `FakeClient` keeps no state. Every run also uses the plan's
-    one reading of the data files and the templates.
-
-    Clients for a paid provider are never built here. The command line builds
-    them, once the paid-run guard has passed, and hands them in.
+    Up to `concurrency` runs go on at once, each in its own thread. The order
+    of the lines can change with `concurrency`. What a line holds cannot.
 
     Before the first run the output file is opened, so a directory that cannot
-    be written to stops the batch before any model call.
+    be written to stops the command before any model call. An unfinished last
+    line, at `cut_at`, is removed.
 
     A run that dies on a model call that got no reply (`RunFailed`) writes
     nothing to the output file, so the next resume runs it again. It leaves one
-    line in the errors file and the batch goes on.
+    line in the errors file and the command goes on.
 
-    The batch is stopped, and says why in its result, in three cases. A run
+    The command is stopped, and says why in its result, in three cases. A run
     died on an error that every later run would hit too: its `RunFailed` says
     so. Or `MAX_DEAD_RUNS_IN_A_ROW` runs in a row died on a call with no reply,
     in the order they finished. No run is started after that. A run already
     under way finishes, and is written or logged like any other.
 
-    The third case is the refusal brake. With `max_refusals` N, the batch stops
-    once more than N attempts of this command were refused or flagged, counted
+    The third case is the refusal brake. With `max_refusals` N, the command
+    stops once more than N of its attempts were refused or flagged, counted
     over every run and every role. 0 stops it at the first. Here the runs under
     way do not finish: each dies before its next call, and its line in the
     errors file holds its refused attempts with their prompts. A run that had
@@ -418,23 +454,20 @@ def run_batch(
     no brake, and refusals are only counted.
 
     Any other exception is a fault in the harness or its inputs, or a write that
-    failed. It stops the batch and is raised: no run is started after it. A run
-    already under way finishes, and its record is written unless the fault was a
-    failed write.
+    failed. It stops the command and is raised: no run is started after it. A
+    run already under way finishes, and its line is written unless the fault
+    was a failed write.
 
     `observer` is told when a run starts, how it ends, and of its calls in
-    between, and when the batch is stopping. It is there to show progress: the
-    records, the two files and the result are the same with one and without.
-    One that raises is switched off, and the batch goes on.
+    between, and when the command is stopping. It is there to show progress:
+    the lines, the two files and the result are the same with one and without.
+    One that raises is switched off, and the command goes on.
     """
     if concurrency < 1:
         raise ValueError(f"concurrency must be at least 1, not {concurrency}")
-    config = plan.config
-    if clients is None:
-        clients = build_clients(config)
-    open_output(plan)
-    if plan.cut_at is not None:
-        _remove_unfinished_line(plan.path, plan.cut_at)
+    open_file(path)
+    if cut_at is not None:
+        _remove_unfinished_line(path, cut_at)
     # Every report goes through this, so nothing the observer raises gets out.
     safe = None if observer is None else _SafeBatchObserver(observer)
     writer = _Writer()
@@ -475,44 +508,34 @@ def run_batch(
                     why_stopped = reason
             return reason is not None
 
-    def one(run_index: int) -> bool | None:
+    def one(job: Job) -> bool | None:
         """Run one run and write its line.
 
-        True if its record was written and False if the run died and was
+        True if its line was written and False if the run died and was
         logged. None if it left nothing: the batch had stopped before it began,
         or a write had failed before its own.
         """
         if stopped.is_set() or brake.reason is not None:
             return None  # also a run that was queued when the brake tripped
-        run = run_id(plan.name, run_index)
+        run = job.run
         outcome: bool | None = None
         stops = False  # this run died and the batch stops for it
         try:
             if safe is not None:
                 safe.run_started(run)
             try:
-                record = run_one(
-                    config,
-                    run_index,
-                    batch=plan.name,
-                    root=plan.root,
-                    clients=clients,
-                    snapshot=plan.snapshot,
-                    observer=safe,
-                    brake=brake,
-                )
+                line = job.line(safe, brake)  # checked and serialized outside the lock
             except RunFailed as failed:
                 # Counted before the line is written, which takes a while: if the
                 # batch has to stop, no run may start in the meantime.
                 stops = finished(failed)
-                if writer.append(plan.errors_path, _error_line(run, failed)):
+                if writer.append(errors_path, _error_line(run, failed)):
                     outcome = False
                     if safe is not None:
                         safe.run_failed(run, failed.step, failed.error)
                 return outcome
-            line = record_line(record)  # checked and serialized outside the lock
             stops = finished(None)
-            if writer.append(plan.path, line):
+            if writer.append(path, line):
                 outcome = True
                 if safe is not None:
                     safe.run_written(run)
@@ -532,7 +555,7 @@ def run_batch(
     written = failed = 0
     pool = ThreadPoolExecutor(max_workers=concurrency)
     try:
-        futures = [pool.submit(one, run_index) for run_index in plan.todo]
+        futures = [pool.submit(one, job) for job in jobs]
         for future in as_completed(futures):
             outcome = future.result()
             written += outcome is True
@@ -556,4 +579,66 @@ def run_batch(
         stopped=why_stopped,
         refused=brake.count,
         braked=brake.reason is not None,
+    )
+
+
+def run_batch(
+    plan: BatchPlan,
+    *,
+    concurrency: int = 1,
+    clients: Mapping[Role, ModelClient] | None = None,
+    observer: BatchObserver | None = None,
+    max_refusals: int | None = None,
+) -> BatchResult:
+    """Execute the runs of `plan` that are not finished, one line per run.
+
+    Up to `concurrency` runs go on at once, each in its own thread. The calls
+    inside one run stay sequential. The order of the lines can change with
+    `concurrency`. The content of a record cannot.
+
+    The five clients are built once, before the first run, and every run uses
+    them. `clients` replaces them. A client must therefore be safe to call from
+    several threads. `FakeClient` keeps no state. Every run also uses the plan's
+    one reading of the data files and the templates.
+
+    Clients for a paid provider are never built here. The command line builds
+    them, once the paid-run guard has passed, and hands them in.
+
+    The rest is `execute`: the output file is opened before the first run, a
+    run that dies goes to the errors file and the batch goes on, the batch is
+    stopped after an error that every later run would hit, after
+    `MAX_DEAD_RUNS_IN_A_ROW` dead runs in a row, or by the refusal brake of
+    `max_refusals`, and any other exception stops it and is raised. `observer`
+    is told of the runs and their calls, and changes nothing.
+    """
+    if concurrency < 1:
+        raise ValueError(f"concurrency must be at least 1, not {concurrency}")
+    config = plan.config
+    if clients is None:
+        clients = build_clients(config)
+
+    def job(run_index: int) -> Job:
+        def line(observer: SafeObserver | None, brake: RefusalBrake) -> str:
+            record = run_one(
+                config,
+                run_index,
+                batch=plan.name,
+                root=plan.root,
+                clients=clients,
+                snapshot=plan.snapshot,
+                observer=observer,
+                brake=brake,
+            )
+            return record_line(record)
+
+        return Job(run=run_id(plan.name, run_index), line=line)
+
+    return execute(
+        [job(run_index) for run_index in plan.todo],
+        path=plan.path,
+        errors_path=plan.errors_path,
+        cut_at=plan.cut_at,
+        concurrency=concurrency,
+        observer=observer,
+        max_refusals=max_refusals,
     )
