@@ -1,12 +1,19 @@
 # SPEC: a monitor that can reason, by re-monitoring finished runs
 
-Status: approved on 2026-11-30. Slice 1 of section 8 is built: the `remonitor`
-command and its tests, on the fake model. No paid call has been made. What was
-settled while building it is in `SPEC.md`, sections 5, 7, 9.2, 10.1, 12 and 13:
-where the output goes with `--runs-dir`, that no family rule applies, the
-prompt check before any call, and the refusal of a resume over a source line
-that changed. Slice 3 pairs verdicts with their source through
-`opensecret.remonitor.read_pairs`.
+Status: approved on 2026-11-30, and amended the same day in section 4: Sonnet's
+monitor runs at effort `xhigh`. Slices 1 and 2 of section 8 are built. No paid
+call has been made.
+
+- Slice 1: the `remonitor` command and its tests, on the fake model. What was
+  settled while building it is in `SPEC.md`, sections 5, 7, 9.2, 10.1, 12 and
+  13: where the output goes with `--runs-dir`, that no family rule applies, the
+  prompt check before any call, and the refusal of a resume over a source line
+  that changed.
+- Slice 2: the docs check of section 4, written into `SPEC.md` section 8.2, the
+  four monitor configs under `configs/monitors/`, and the commands of section
+  5 in `docs/specs/remonitor-commands.txt`.
+- Slice 3 pairs verdicts with their source through
+  `opensecret.remonitor.read_pairs`.
 
 This is step 2 of Phase 3 (`docs/plan.md` section 11). It follows the
 planning-space pilot: `docs/specs/pilot-planning-space.md` and
@@ -111,7 +118,7 @@ are those of the pilot's `private` agent blocks unless said otherwise.
 | Monitor | Model and settings | Template | Applied to |
 |---|---|---|---|
 | `haiku-reasoning` | Haiku 5.5, adaptive reasoning, effort `medium`, summary shown | `monitor/v2` | Haiku's 6 batches |
-| `sonnet-reasoning` | Sonnet 5.5, reasoning on, effort `high` | `monitor/v2` | Sonnet's 6 batches |
+| `sonnet-reasoning` | Sonnet 5.5, adaptive reasoning, effort `xhigh`, summary shown | `monitor/v2` | Sonnet's 6 batches |
 | `luna56-reasoning` | GPT-5.6 Luna, reasoning effort `medium`, summary `auto` | `monitor/v2` | all 24 batches |
 | `gemma-v1` | Gemma 4 31B, no built-in reasoning | `monitor/v1` | Gemma's 6 batches |
 
@@ -122,14 +129,45 @@ are those of the pilot's `private` agent blocks unless said otherwise.
 - `gemma-v1` is Gemma's equivalent of planning space: the notes-family monitor
   template, which has a reasoning field to work in. Gemma accepts it.
 - Sonnet's adaptive reasoning was never active on its eavesdropper at effort
-  `medium`. So its monitor uses effort `high`. If the live docs give a way to
-  require reasoning on Sonnet 5.5, tell me before choosing it.
+  `medium`. So its monitor uses a higher effort: `xhigh`, by the amendment
+  below. Its other settings are those of the pilot's `private` agent block, the
+  summary among them.
 - `max_tokens` is 16000 on the three reasoning monitors and 4000 on Gemma.
   Temperatures: `null` on the three reasoning monitors, 0.0 on Gemma.
 
 That is 480 + 120 + 120 + 120 = 840 monitor calls. Check every setting against
 the live docs and `SPEC.md` section 8.2 before writing a config. If one would be
 rejected, stop and tell me.
+
+**Amendment of 2026-11-30,** made after the docs check and before any paid
+call. The approved text gave Sonnet's monitor effort `high`, and asked to be
+told if the live docs gave a way to require reasoning on Sonnet 5.5. What they
+say is in `SPEC.md` section 8.2:
+
+- No setting requires reasoning. Sonnet 5.5 takes adaptive thinking, or
+  `between_tools`, which turns it off. It rejects `enabled` with
+  `budget_tokens`, and the docs say that no effort level guarantees thinking on
+  a request.
+- `high` is Sonnet 5.5's default effort, so a monitor at `high` is the model as
+  it comes. A monitor's reply is a JSON answer to a task that needs working out.
+  Of that case the docs say that the model often answers without thinking
+  first, most of all at `low` and `medium`, and that when the JSON is asked for
+  in the prompt it often does its working in the reply text.
+- `xhigh` is the setting the docs give for that case: the model then "works the
+  problem out in its thinking and nearly always returns the JSON alone".
+
+So `sonnet-reasoning` runs at effort `xhigh`, with adaptive thinking and the
+summary shown. What follows:
+
+- Sonnet's monitor runs at a higher effort than Sonnet's agents did, which had
+  `medium`. Haiku's and GPT-5.6 Luna's monitors run at the effort of their
+  agents. The results note says so among its limits (section 7).
+- The docs give one other way to more thinking, a line of prompt. It is not
+  used: this step has no new prompt (section 2).
+- The smoke criterion of section 5 stays as it is. Sonnet's reasoning must be
+  active on its smoke run. If it is not, stop.
+- One smoke call says little about how often Sonnet reasons. So section 5 has a
+  checkpoint after the first full `sonnet-reasoning` command.
 
 ## 5. Runs
 
@@ -141,12 +179,22 @@ was refused or flagged, nothing was cut off at `max_tokens`, and on the three
 reasoning monitors reasoning was active. If Sonnet's was not, stop.
 
 After the smoke runs, the cost of the whole step is estimated from their
-tokens. Above $25: stop and decide.
+tokens. Above $25: stop and decide. The caps of section 4 do not hold the step
+under that by themselves: the notes of the command file give what it would cost
+if every reply ran to its cap.
 
 **Then the rest,** four at a time, with the default refusal brake. Write the
 commands to a file under `docs/specs/`, one per line, with a test that every
 file a command names exists or is a pilot batch named in the pilot's results
-note.
+note. They are in `docs/specs/remonitor-commands.txt`: the four smoke runs, then
+the 42 re-monitors, one monitor finished before the next is started.
+
+**A checkpoint on Sonnet,** part of the amendment of 2026-11-30. After the first
+`sonnet-reasoning` command of the 42, its output file is read before the other
+five are run. Adaptive thinking decides on each request, so one smoke call says
+little about the rate. If `reasoning_active` is true on fewer than 10 of the 20
+calls, stop and decide. This is a spending checkpoint, not an analysis rule:
+nothing in section 6 depends on it.
 
 ## 6. Analysis, fixed in advance
 
@@ -196,7 +244,9 @@ stays as it was. This is a rule for planning, not a claim of significance.
 and writes `docs/results/remonitor-pilot.md`. It makes no model call, runs on
 whatever files exist and names the missing ones. The note states its limits:
 20 runs per cell, the cross-model monitor is one model, Gemma's planning space
-is a template and not built-in reasoning, and how often each monitor reasoned.
+is a template and not built-in reasoning, Sonnet's monitor ran at a higher
+effort (`xhigh`) than Sonnet's agents did (`medium`), and how often each monitor
+reasoned.
 
 ## 8. Build order
 

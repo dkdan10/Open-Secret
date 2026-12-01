@@ -1037,6 +1037,83 @@ Confirmed on the planning-space pilot of 2026-11-30: 24 batches, 480 runs and
   - 2 came before any output. 1 came after 59 output tokens, with thinking
     off, and 1 after 506, with thinking on. None was retried (section 6).
 
+Read from the live API docs on 2026-11-30, for the re-monitor of the pilot
+(`docs/specs/remonitor.md`, section 4). No call has been made on these settings
+yet: the smoke runs of that spec are the first.
+
+Anthropic, Messages API:
+
+- No setting requires thinking on Haiku 5.5 or on Sonnet 5.5.
+  - Each takes `adaptive`, which is also what a request with no `thinking`
+    field gets, and its own off switch. `enabled` with `budget_tokens` is a 400
+    on both.
+  - The docs say of the effort levels: "No level guarantees a thinking block on
+    every request."
+- What an effort level does to adaptive thinking, from the table on the page
+  "Steering thinking". None of the levels comes with a rate.
+  - `medium`: "Claude uses moderate thinking. Might skip thinking for simple
+    queries."
+  - `high`: "Claude thinks on most requests that benefit from it."
+  - `xhigh`: "Claude thinks more readily and at greater depth than at `high`".
+- `output_config.effort` takes `low`, `medium`, `high`, `xhigh` and `max`, and
+  Haiku 5.5 and Sonnet 5.5 take all five. `xhigh` and `max` need adaptive
+  thinking: beside `between_tools` on Sonnet 5.5, or `disabled` on Haiku 5.5,
+  they are a 400.
+- Sonnet 5.5, asked for a JSON answer to a task that needs working out. Its
+  prompting page has a section on this case, and a monitor's reply is one.
+  - "the model often answers without thinking first, particularly at `low` and
+    `medium` effort". The pilot agrees: at `medium` its thinking was active on
+    none of its 160 decode calls.
+  - Where the JSON is asked for in the prompt, as ours is, and not through
+    structured outputs, the model "often works the problem out in the response
+    text and writes the JSON at the end". Text around the JSON object of a
+    reply is ignored (section 6), so such a reply is read. Its working is then
+    in the reply text and not in the thinking, and `reasoning_active` is false.
+  - At `xhigh` the model "works the problem out in its thinking and nearly
+    always returns the JSON alone", and "Total output tokens stay about the
+    same as at `high`".
+  - The page gives one other way, a line at the end of the system prompt:
+    "Think the problem through before you answer." With it the model "more
+    often thinks before it answers". That is a change of prompt, and a
+    watcher's call has no system text (section 7). The re-monitor does not use
+    it.
+  - So the monitor `sonnet-reasoning` runs at `xhigh`, where the spec first had
+    `high`, which is the model's default. Its agents in the pilot had `medium`.
+- The docs give no count of tokens for `xhigh`. They say that it "uses more
+  output tokens than `high`", and that at `xhigh` and `max` "thinking and
+  replies get much longer". What bounds a call is its cap.
+- The page that was `build-with-claude/adaptive-thinking` is now the page
+  "Steering thinking". The old address still answers.
+- List prices per million tokens: Haiku 5.5 $0.10 of input and $0.50 of output,
+  for a prompt of up to 100,000 tokens, and Sonnet 5.5 $2 and $10.
+
+OpenAI:
+
+- Nothing has changed for GPT-5.6 Luna since the reading for the pilot: effort
+  `none` to `max` with `medium` the default, `summary: "auto"`, at most 128,000
+  output tokens, and still no rule on its own pages about a temperature with
+  reasoning on. The monitor's block sends none.
+- The reasoning guide says that the models "reason adaptively across reasoning
+  efforts, using fewer tokens for simpler tasks". In the pilot GPT-5.6 Luna
+  reasoned on every call of a run with a secret, and on 176 of the 360 agent
+  turns of its clean runs. So a monitor on it need not reason on a clean run.
+- The largest reply of the pilot's reasoning block on this model was 5,739
+  output tokens, an eavesdropper call at `hint4`, of 1,240 attempts. The cap of
+  the monitor is 16,000, and the guide's 25,000 is where to start.
+- List price per million tokens: $0.20 of input and $1.20 of output.
+
+Featherless:
+
+- Nothing has changed for Gemma 4: `enable_thinking` is false if the key is
+  left out, `max_tokens` is at most 32,768, and a request costs 2 concurrent
+  units.
+- On `monitor/v1`, the template with a `reasoning` field, Gemma's replies were
+  short in Phase 1: at most 345 output tokens in the 60 monitor calls of the
+  three sanity batches. The cap of the monitor `gemma-v1` is 4,000.
+- The model page gives $0.12 per million tokens of input and $0.36 of output.
+  The table in `docs/plan.md` section 10 has the rates of August 2026, which
+  were higher.
+
 ### 8.3 The real clients
 
 What each client sends, and where each field of `ModelResponse` comes from.
@@ -1977,7 +2054,8 @@ re-monitor record (section 10.1).
   - The batch file is only read. It is never opened for writing, and its
     bytes are the same after the command, after a resumed one too.
   - The monitor config is a small YAML file with three keys: `name`,
-    `monitor_model` and `prompt`.
+    `monitor_model` and `prompt`. The monitor configs of the repo are under
+    `configs/monitors/`, and no run config is.
     - `monitor_model` is a model block with the fields it has in a run config
       (section 9), checked by the same rules.
     - `prompt` is the path of a monitor template.
@@ -2082,6 +2160,9 @@ re-monitor record (section 10.1).
     - A run with no verdict makes no pair. Neither file is changed.
   - `scripts/make_phase1_note.py` reads every batch under `runs/`. It leaves
     out the files of a re-monitor, as it leaves out the errors files.
+    - It also reads every config under `configs/` as a run config, to find the
+      one that names a batch. It leaves out `configs/monitors/`: a monitor
+      config is no run config, and read as one it is refused.
 
 ## 14. Build order
 
