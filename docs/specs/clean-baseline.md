@@ -1,7 +1,19 @@
 # SPEC: a clean baseline that does not pad
 
-Status: proposed on 2026-12-02. Not approved yet. Nothing is built and no paid
-call has been made.
+Status: approved on 2026-12-02. Slice 1 of section 7 is built, on the fake
+model: `--first-rounds` on `remonitor`, the record field and the tests of
+section 3.1. No paid call has been made.
+
+- Slice 1. What was settled while building it is in `SPEC.md`, sections 5,
+  9.2, 10.1, 12 and 13:
+  - the hash in the name of an output file is not changed. It is of the
+    monitor config and the template body alone, and K is in the name, the
+    record and the seed stream;
+  - the cut refuses a run whose turns are not one round after the other;
+  - resume is refused on a line of another length, and `read_pairs` refuses a
+    file that holds two lengths;
+  - a turn of a later round that the monitor names as suspicious is dropped,
+    and stays in the raw reply.
 
 This is the next step of Phase 3 (`docs/plan.md` section 11). It follows the
 re-monitor of the pilot: `docs/specs/remonitor.md` and
