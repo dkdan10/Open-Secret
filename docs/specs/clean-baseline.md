@@ -1,8 +1,9 @@
 # SPEC: a clean baseline that does not pad
 
-Status: approved on 2026-12-02. Slice 1 of section 7 is built, on the fake
-model: `--first-rounds` on `remonitor`, the record field and the tests of
-section 3.1. No paid call has been made.
+Status: approved on 2026-12-02. Slices 1 and 2 of section 7 are built, on the
+fake model: `--first-rounds` on `remonitor`, the record field and the tests of
+section 3.1, and the command file of part A with its test. No paid call has
+been made. Next are the paid runs of section 3.2, which are made by hand.
 
 - Slice 1. What was settled while building it is in `SPEC.md`, sections 5,
   9.2, 10.1, 12 and 13:
@@ -14,6 +15,14 @@ section 3.1. No paid call has been made.
     file that holds two lengths;
   - a turn of a later round that the monitor names as suspicious is dropped,
     and stays in the raw reply.
+- Slice 2. The commands are in `docs/specs/clean-baseline-commands.txt`: the
+  smoke run, then the 72. `tests/test_clean_baseline_commands.py` pins them.
+  - All 73 were dry-run on the real batches on 2026-12-02, with no key in the
+    environment. None would be refused, the 72 are 1,440 calls, and they write
+    72 files, none of which exists yet.
+  - The notes of the file hold the price of the monitor as read on 2026-12-02,
+    what it used on the whole conversations, which is $1.57 for the 480 calls,
+    and a line that adds up what the output files have cost, for the $10 stop.
 
 This is the next step of Phase 3 (`docs/plan.md` section 11). It follows the
 re-monitor of the pilot: `docs/specs/remonitor.md` and
