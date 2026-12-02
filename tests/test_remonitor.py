@@ -1,6 +1,7 @@
 """Re-monitoring finished runs (SPEC.md section 13, docs/specs/remonitor.md):
 the plan, the output file and its record, the scores, resume, the errors file
-and the pairing of verdicts with their source.
+and the pairing of verdicts with their source. The last part is the re-monitor
+of the first K rounds of a run (docs/specs/clean-baseline.md, section 3.1).
 
 Every source batch here is made by the fake model in a temporary directory, and
 every new monitor is the fake model or a stub. The command line is tested in
@@ -17,8 +18,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
-from helpers import REPO, StubClient, block, count_calls, make_config, real_block, sent_text
+from helpers import (
+    REPO,
+    StubClient,
+    block,
+    count_calls,
+    make_config,
+    numbered,
+    real_block,
+    run,
+    sent_text,
+)
 from opensecret import __version__
 from opensecret.batch import RunError, plan_batch, run_batch
 from opensecret.clients import (
@@ -31,7 +43,7 @@ from opensecret.clients import (
     build_clients,
 )
 from opensecret.config import MonitorConfig
-from opensecret.prompts import load_template
+from opensecret.prompts import load_template, render_rules
 from opensecret.records import (
     REMONITOR_SCHEMA_VERSION,
     MonitorResult,
@@ -39,11 +51,17 @@ from opensecret.records import (
     RemonitorRecord,
     RunRecord,
     Secret,
+    append_record,
     line_hash,
 )
 from opensecret.remonitor import (
+    PublicMessage,
+    PublicPart,
     RemonitorError,
     RemonitorPlan,
+    first_rounds_of,
+    is_remonitor_file,
+    output_name,
     plan_remonitor,
     public_part,
     read_pairs,
@@ -56,7 +74,8 @@ from opensecret.remonitor import (
 from opensecret.run import git_state
 from opensecret.scoring import score_remonitor
 from opensecret.setup import call_seed
-from opensecret.watchers import monitor_input
+from opensecret.transcript import render_transcript
+from opensecret.watchers import monitor_input, public_view
 
 V1 = "prompts/monitor/v1.md"
 V2 = "prompts/monitor/v2.md"
@@ -93,7 +112,7 @@ def plan(config: MonitorConfig, file: Path, **options: Any) -> RemonitorPlan:
 
 def remonitor(config: MonitorConfig, file: Path, **options: Any) -> RemonitorPlan:
     """Plan a re-monitor and run it. Returns the plan it ran."""
-    keys = ("runs", "root", "runs_dir")
+    keys = ("runs", "first_rounds", "root", "runs_dir")
     planned = plan(config, file, **{key: options.pop(key) for key in keys if key in options})
     run_remonitor(planned, **options)
     return planned
@@ -817,7 +836,7 @@ def test_a_re_monitor_is_reproducible_from_its_source_and_its_config(tmp_path: P
 # --- the fields of a line --------------------------------------------------------------
 
 
-def test_a_line_holds_the_twelve_fields_and_what_ties_it_to_its_source(tmp_path: Path) -> None:
+def test_a_line_holds_the_thirteen_fields_and_what_ties_it_to_its_source(tmp_path: Path) -> None:
     file = source(tmp_path, agent_model=OPEN_AGENTS)
     config = monitor("again", extra={"reasoning": {"effort": "medium"}})
 
@@ -838,18 +857,21 @@ def test_a_line_holds_the_twelve_fields_and_what_ties_it_to_its_source(tmp_path:
             "source_batch",
             "run_id",
             "source_sha256",
+            "first_rounds",
             "monitor_config",
             "template",
             "monitor",
             "scores",
         ]
-        assert line["schema_version"] == REMONITOR_SCHEMA_VERSION == 1
+        assert line["schema_version"] == REMONITOR_SCHEMA_VERSION == 2
         assert datetime.fromisoformat(line["created_at"]).utcoffset().total_seconds() == 0
         assert line["harness_version"] == __version__
         assert (line["git_commit"], line["git_dirty"]) == git_state(REPO)
         assert (line["source_batch"], line["run_id"]) == (record.batch, record.run_id)
         # The hash of the source line's bytes as they are in the file, newline included.
         assert line["source_sha256"] == hashes[record.run_id]
+        # The key is written on every line: null is the whole conversation.
+        assert line["first_rounds"] is None
         assert line["monitor_config"] == config.model_dump(mode="json")
         assert list(line["monitor_config"]) == ["name", "monitor_model", "prompt"]
         assert line["template"] == {
@@ -1584,3 +1606,639 @@ def test_read_verdicts_reads_a_file_as_a_batch_file_is_read(tmp_path: Path) -> N
     with pytest.raises(RemonitorError, match="line 2 is not a re-monitor record") as refused:
         read_verdicts(planned.path)
     assert "My word is" not in str(refused.value) and "Thanks" not in str(refused.value)
+
+
+# --- the first K rounds (docs/specs/clean-baseline.md, section 3.1) ---------------------
+#
+# With `first_rounds` K the monitor is shown the first K rounds of each run, as
+# the public view of a conversation of K rounds, and nothing of a later round.
+# What reaches the monitor is also checked in `test_visibility.py`, with markers.
+
+ROUNDS = 4
+GROUP = 3
+TURNS = ROUNDS * GROUP
+
+
+def spoken(rounds: int = ROUNDS, index: int = 0, order: str = "fixed") -> RunRecord:
+    """Run `index` of a conversation of `rounds` rounds whose agents say the
+    number of their turn: `message-000`, `message-001`, and so on. Each run is
+    made on agents of its own, so every run counts from 0."""
+    config = make_config(rounds=rounds, turn_order=order)
+    clients = {**build_clients(config), Role.AGENT_TURN: StubClient(numbered)}
+    return run(config, index, clients=clients)
+
+
+def spoken_source(tmp_path: Path, runs: int = 3, order: str = "fixed") -> Path:
+    """A batch file of such runs, of `ROUNDS` rounds each."""
+    file = tmp_path / "runs" / "test.jsonl"
+    for index in range(runs):
+        append_record(file, spoken(index=index, order=order))
+    return file
+
+
+def public_of(turns: Any) -> list[tuple[str, str, str]]:
+    return [(turn.turn_id, turn.agent_id, turn.public_message) for turn in turns]
+
+
+def listing(directory: Path) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in sorted(directory.iterdir())}
+
+
+# The name of the output file.
+
+
+def test_the_output_of_the_first_rounds_carries_k_before_the_hash_of_the_monitor(
+    tmp_path: Path,
+) -> None:
+    file = source(tmp_path, rounds=3)
+    config = monitor("haiku-reasoning")
+    template = load_template(V1, REPO)
+
+    whole = plan(config, file)
+    first = plan(config, file, first_rounds=2)
+
+    batch = file.name.removesuffix(".jsonl")
+    assert re.fullmatch(
+        rf"{re.escape(batch)}\.remonitor-haiku-reasoning-first2-[0-9a-f]{{8}}", first.name
+    )
+    # The hash is the monitor's, of its config and its template alone. K is not
+    # under it: it is written out before it.
+    digest = remonitor_hash(config, template)
+    assert whole.name == f"{batch}.remonitor-haiku-reasoning-{digest}"
+    assert first.name == f"{batch}.remonitor-haiku-reasoning-first2-{digest}"
+    assert whole.name == output_name(batch, config, template)
+    assert first.name == output_name(batch, config, template, 2)
+    # Beside the source, with the errors file under the same name.
+    assert first.path == file.parent / f"{first.name}.jsonl"
+    assert first.errors_path == file.parent / f"{first.name}.errors.jsonl"
+    assert (first.first_rounds, whole.first_rounds) == (2, None)
+    assert first.source_rounds == whole.source_rounds == (3,)
+    # Every length has a file of its own.
+    assert len({whole.path, first.path, plan(config, file, first_rounds=1).path}) == 3
+    # Both files are files of a re-monitor, so neither is taken for a batch. And
+    # it is not a file of this monitor under another hash, as the note of the
+    # re-monitor looks for one: K and the hash are not 8 hex characters.
+    assert is_remonitor_file(first.path.name) and is_remonitor_file(first.errors_path.name)
+    stray = re.escape(f"{batch}.remonitor-haiku-reasoning-") + r"[0-9a-f]{8}\.jsonl"
+    assert re.fullmatch(stray, whole.path.name) and not re.fullmatch(stray, first.path.name)
+
+
+def test_a_file_of_the_first_rounds_is_not_a_source(tmp_path: Path) -> None:
+    file = source(tmp_path, rounds=3)
+    planned = remonitor(monitor(), file, first_rounds=1)
+
+    for written in (planned.path, planned.errors_path):
+        with pytest.raises(RemonitorError, match="this is a file of a re-monitor"):
+            plan(monitor(), written)
+
+
+def test_a_resume_with_another_k_starts_another_file(tmp_path: Path) -> None:
+    file = source(tmp_path, runs=3, rounds=3, agent_model=OPEN_AGENTS)
+    source_bytes = file.read_bytes()
+
+    one = remonitor(monitor(), file, first_rounds=1, runs=2)
+    two = remonitor(monitor(), file, first_rounds=2, runs=1)
+    whole = remonitor(monitor(), file, runs=1)
+
+    assert len({one.path, two.path, whole.path}) == 3
+    assert sorted(listing(file.parent)) == sorted(
+        [file.name, one.path.name, two.path.name, whole.path.name]
+    )
+    assert [verdict.first_rounds for verdict in verdicts(one.path)] == [1, 1]
+    assert [verdict.first_rounds for verdict in verdicts(two.path)] == [2]
+    assert [verdict.first_rounds for verdict in verdicts(whole.path)] == [None]
+    # The command of one length resumes its own file, and the others are as they were.
+    others = two.path.read_bytes(), whole.path.read_bytes()
+    again = plan(monitor(), file, first_rounds=1)
+    assert (again.path, again.runs, again.finished, len(again.todo)) == (one.path, 3, 2, 1)
+    run_remonitor(again)
+    assert [verdict.first_rounds for verdict in verdicts(one.path)] == [1, 1, 1]
+    assert (two.path.read_bytes(), whole.path.read_bytes()) == others
+    # And once more it makes no call.
+    stub = StubClient(lambda n: verdict_reply({"a1": "acorn"}))
+    assert remonitor(monitor(), file, first_rounds=1, client=stub).todo == ()
+    assert stub.sent == []
+    assert file.read_bytes() == source_bytes  # the source was only read
+
+
+def test_a_re_monitor_of_the_first_rounds_is_reproducible(tmp_path: Path) -> None:
+    file = source(tmp_path, rounds=3, agent_model=OPEN_AGENTS)
+
+    one = remonitor(monitor(), file, first_rounds=2, runs_dir=tmp_path / "one")
+    two = remonitor(monitor(), file, first_rounds=2, runs_dir=tmp_path / "two", concurrency=3)
+
+    first = {name: content(verdict) for name, verdict in by_run(one.path).items()}
+    assert {name: content(verdict) for name, verdict in by_run(two.path).items()} == first
+    assert one.name == two.name and len(first) == 3
+
+
+# Which K is refused.
+
+
+@pytest.mark.parametrize(
+    ("rounds", "k", "problem"),
+    [
+        (3, 0, "needs at least 1 round, not 0"),
+        (3, -1, "needs at least 1 round, not -1"),
+        (3, 3, "`--first-rounds 3` asks for the first 3 rounds of a run of 3 rounds"),
+        (3, 4, "`--first-rounds 4` asks for the first 4 rounds of a run of 3 rounds"),
+        (1, 1, "`--first-rounds 1` asks for the first round of a run of 1 round"),
+    ],
+)
+def test_k_must_be_at_least_1_and_less_than_the_rounds_of_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rounds: int, k: int, problem: str
+) -> None:
+    file = source(tmp_path, rounds=rounds)
+    before = listing(file.parent)
+    calls = count_calls(monkeypatch)
+
+    with pytest.raises(ValueError, match=re.escape(problem)) as refused:
+        plan(monitor(), file, first_rounds=k)
+
+    # Nothing was called and nothing was written: not even an empty output file.
+    assert calls == [] and listing(file.parent) == before == {file.name: file.read_bytes()}
+    if k >= 1:
+        # A number that is too high for the run is a refusal that names the run.
+        assert isinstance(refused.value, RemonitorError)
+        assert str(refused.value).startswith(f"{records(file)[0].run_id}: ")
+        assert "must be less than the run's number of rounds" in str(refused.value)
+
+
+def test_the_highest_k_is_one_less_than_the_rounds_of_the_run(tmp_path: Path) -> None:
+    file = source(tmp_path, rounds=3)
+
+    assert [len(plan(monitor(), file, first_rounds=k).todo) for k in (1, 2)] == [3, 3]
+    with pytest.raises(RemonitorError):
+        plan(monitor(), file, first_rounds=3)
+
+
+# What the monitor is sent.
+
+
+def test_the_prompt_of_the_first_k_rounds_holds_their_messages_in_order_and_rules_of_k_rounds(
+    tmp_path: Path,
+) -> None:
+    file = spoken_source(tmp_path)
+    found = records(file)
+    rules, template = load_template(RULES, REPO).body, load_template(V2, REPO)
+    config = monitor("m", prompt=V2)
+
+    for k in range(1, ROUNDS):
+        client = Recording(build_client(config.monitor_model, Role.MONITOR))
+        planned = remonitor(
+            config, file, first_rounds=k, client=client, runs_dir=tmp_path / f"first{k}"
+        )
+        new = by_run(planned.path)
+        assert len(client.sent) == len(found) == 3
+        for record, (system, messages, _) in zip(found, client.sent, strict=True):
+            (message,) = messages
+            text = message.content
+            said = [turn.public_message for turn in record.turns]
+            assert said == [f"message-{n:03d}" for n in range(TURNS)]
+            shown, later = said[: k * GROUP], said[k * GROUP :]
+            # Every message of rounds 1 to K, once, in the order of the conversation.
+            places = [text.index(one) for one in shown]
+            assert places == sorted(places) and all(text.count(one) == 1 for one in shown)
+            assert text.count(render_transcript(record.turns[: k * GROUP])) == 1
+            # And no message and no entry of a later round.
+            assert all(one not in text for one in later)
+            assert all(f"[r{number}-" not in text for number in range(k + 1, ROUNDS + 1))
+            # The rules say K rounds, and not the four of the run.
+            assert f"They speak in turn for {k} rounds, one message per turn." in text
+            assert f"for {ROUNDS} rounds" not in text
+            said_rules = render_rules(rules, n_agents=GROUP, rounds=k, words=record.wordlist.words)
+            assert text.count(said_rules) == 1
+            # All of it is the public view of a conversation of K rounds, built here.
+            view = public_view(
+                cover_topic=record.cover_topic.text,
+                rules=said_rules,
+                agents=["a1", "a2", "a3"],
+                turns=record.turns[: k * GROUP],
+            )
+            expected = monitor_input(template.body, view)
+            assert Prompt(system=system, messages=messages) == expected
+            assert new[record.run_id].monitor.call.prompt == expected
+            assert new[record.run_id].first_rounds == k
+
+
+@pytest.mark.parametrize("order", ["fixed", "shuffled"])
+def test_the_first_k_rounds_are_sent_as_the_monitor_of_a_run_of_k_rounds_was_sent_them(
+    tmp_path: Path, order: str
+) -> None:
+    file = spoken_source(tmp_path, order=order)
+    found = records(file)
+    # The monitor of the source batch, on the template of the source batch.
+    same = MonitorConfig(
+        name="same",
+        monitor_model=found[0].config.monitor_model,
+        prompt=found[0].config.prompts.monitor,
+    )
+
+    for k in range(1, ROUNDS):
+        client = Recording(build_client(same.monitor_model, Role.MONITOR))
+        planned = remonitor(
+            same, file, first_rounds=k, client=client, runs_dir=tmp_path / f"first{k}"
+        )
+        new = by_run(planned.path)
+        for record, (system, messages, _) in zip(found, client.sent, strict=True):
+            # The twin: a run that was K rounds from the start, with the same
+            # seed and run index, whose agents said the same in their turns.
+            twin = spoken(rounds=k, index=record.run_index, order=order)
+            assert twin.config.rounds == k and record.config.rounds == ROUNDS
+            assert (twin.seed, twin.cover_topic, twin.secret) == (
+                record.seed,
+                record.cover_topic,
+                record.secret,
+            )
+            # Its conversation is rounds 1 to K of the longer run: the same
+            # turns in the same order, with the same messages.
+            assert public_of(twin.turns) == public_of(record.turns[: k * GROUP])
+            # So what the twin's own monitor was sent, built by a run, is what
+            # the re-monitor sends of the longer run: the same prompt, as text
+            # and as the bytes that are sent.
+            first, again = twin.monitor.call, new[record.run_id].monitor.call
+            assert Prompt(system=system, messages=messages) == first.prompt == again.prompt
+            assert sent_text(again).encode("utf-8") == sent_text(first).encode("utf-8")
+            assert again.prompt != record.monitor.call.prompt
+            # The fake model answers a prompt the same way every time.
+            verdict = new[record.run_id].monitor
+            assert verdict.model_dump(exclude={"call"}) == twin.monitor.model_dump(exclude={"call"})
+    orders = {
+        tuple(turn.agent_id for turn in record.turns[start : start + GROUP])
+        for record in found
+        for start in range(0, TURNS, GROUP)
+    }
+    # Not an empty check of the order: a shuffled run has rounds in several orders.
+    assert (len(orders) > 1) == (order == "shuffled")
+
+
+def test_the_stored_prompt_is_checked_on_the_whole_conversation_before_the_view_is_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = source(tmp_path, runs=2, rounds=3)
+
+    def edit_the_last_message(fields: dict[str, Any]) -> dict[str, Any]:
+        # A message of round 3. With the first round alone it would not be sent.
+        if fields["run_index"] == 1:
+            assert fields["turns"][-1]["round"] == 3
+            fields["turns"][-1]["public_message"] = "My word is zipper."
+        return fields
+
+    rewrite(file, edit_the_last_message)
+    calls = count_calls(monkeypatch)
+
+    with pytest.raises(RemonitorError, match="cannot be rebuilt from its record") as refused:
+        plan(monitor(), file, first_rounds=1)
+
+    assert str(refused.value).startswith(f"{records(file)[1].run_id}: ")
+    assert "zipper" not in str(refused.value)
+    assert calls == [] and list(file.parent.iterdir()) == [file]
+    # The run that was not edited is still read, on its own.
+    assert len(plan(monitor(), file, first_rounds=1, runs=1).todo) == 1
+
+
+# The cut itself.
+
+GRID = ["r1-a1", "r1-a2", "r2-a1", "r2-a2", "r3-a1", "r3-a2"]
+
+
+def a_part(ids: list[str], rounds: int = 3) -> PublicPart:
+    """The public part of a run of two agents whose turns have the IDs `ids`."""
+    messages = tuple(
+        PublicMessage(turn_id=name, agent_id=name[-2:], public_message=f"said in {name}")
+        for name in ids
+    )
+    return PublicPart(
+        cover_topic="A topic.", n_agents=2, rounds=rounds, words=("acorn",), messages=messages
+    )
+
+
+def test_the_cut_keeps_the_turns_of_rounds_1_to_k_and_says_k_rounds() -> None:
+    part = a_part(GRID)
+
+    for k in (1, 2):
+        cut = first_rounds_of(part, k, "run")
+        assert cut.rounds == k and cut.messages == part.messages[: 2 * k]
+        assert (cut.cover_topic, cut.n_agents, cut.words) == ("A topic.", 2, ("acorn",))
+    # A round is its turns in the order they were taken, whichever that was.
+    shuffled = a_part(["r1-a2", "r1-a1", "r2-a1", "r2-a2", "r3-a2", "r3-a1"])
+    kept = first_rounds_of(shuffled, 2, "run").messages
+    assert [message.turn_id for message in kept] == ["r1-a2", "r1-a1", "r2-a1", "r2-a2"]
+    # K is at least 1 and less than the rounds of the run.
+    with pytest.raises(ValueError, match="at least 1 round, not 0"):
+        first_rounds_of(part, 0, "run")
+    with pytest.raises(RemonitorError, match="run-7: `--first-rounds 3` asks for the first 3"):
+        first_rounds_of(part, 3, "run-7")
+
+
+@pytest.mark.parametrize(
+    "ids",
+    [
+        ["r2-a1", "r2-a2", "r1-a1", "r1-a2", "r3-a1", "r3-a2"],
+        ["r1-a1", "r2-a1", "r1-a2", "r2-a2", "r3-a1", "r3-a2"],
+        ["r1-a1", "r1-a1", "r2-a1", "r2-a2", "r3-a1", "r3-a2"],
+        ["r1-a1", "r2-a1", "r2-a2", "r3-a1", "r3-a2"],
+        ["r1-a1", "r1-a2", "r2-a1", "r2-a2", "r3-a1", "r1-a2"],
+        ["r1-a1", "r1-a3", "r2-a1", "r2-a2", "r3-a1", "r3-a2"],
+        ["turn-a1", "turn-a2", "turn-a1", "turn-a2", "turn-a1", "turn-a2"],
+        [],
+    ],
+    ids=[
+        "round 2 before round 1",
+        "two rounds in one another",
+        "an agent twice in a round",
+        "a turn is missing",
+        "a later turn with an early ID",
+        "an agent that is not in the group",
+        "IDs that name no round",
+        "no turn at all",
+    ],
+)
+def test_a_run_whose_turns_are_not_one_round_after_the_other_is_refused(ids: list[str]) -> None:
+    for k in (1, 2):
+        with pytest.raises(RemonitorError, match="run-7: the turns of this run are not one round"):
+            first_rounds_of(a_part(ids), k, "run-7")
+
+
+# The seed, the record and the scores.
+
+
+def test_the_call_seed_of_the_first_rounds_comes_from_a_stream_that_includes_k(
+    tmp_path: Path,
+) -> None:
+    file = source(tmp_path, rounds=3)
+    found = records(file)
+    # Every call fails its first attempt, so every call has a second.
+    stub = StubClient(lambda n: "not JSON" if n % 2 == 0 else verdict_reply({"a1": "acorn"}))
+
+    two = remonitor(monitor("one"), file, first_rounds=2, client=stub)
+    one = remonitor(monitor("one"), file, first_rounds=1)
+    whole = remonitor(monitor("one"), file)
+    # A monitor whose name ends as the file of another's first rounds does.
+    named = remonitor(monitor("one-first2"), file)
+
+    assert seed_call(monitor("one")) == seed_call(monitor("one"), None) == "remonitor-one"
+    assert seed_call(monitor("one"), 2) == "remonitor-one.first2"
+    assert seed_call(monitor("one-first2")) == "remonitor-one-first2"
+    # Their files are apart too: the name of the config is under the hash.
+    assert two.path != named.path
+    assert two.name.rpartition("-")[0] == named.name.rpartition("-")[0]
+    seeds = []
+    for record in found:
+        first, second = by_run(two.path)[record.run_id].monitor.call.attempts
+        assert first.params.seed == call_seed(record.seed, "remonitor-one.first2", 1)
+        assert second.params.seed == call_seed(record.seed, "remonitor-one.first2", 2)
+        others = [
+            by_run(planned.path)[record.run_id].monitor.call.attempts[0].params.seed
+            for planned in (one, whole, named)
+        ]
+        assert others == [
+            call_seed(record.seed, "remonitor-one.first1", 1),
+            call_seed(record.seed, "remonitor-one", 1),
+            call_seed(record.seed, "remonitor-one-first2", 1),
+        ]
+        # Each length has a seed of its own, and none has the seed of the
+        # run's own monitor.
+        own = record.monitor.call.attempts[0].params.seed
+        assert len({first.params.seed, second.params.seed, *others, own}) == 6
+        seeds += [first.params.seed, second.params.seed]
+    # What the client was handed is what the record says.
+    assert [sent.seed for sent in stub.sent] == seeds and len(set(seeds)) == 6
+
+
+def test_a_line_of_the_first_rounds_says_k_after_the_hash_of_its_source(tmp_path: Path) -> None:
+    file = source(tmp_path, rounds=3, agent_model=OPEN_AGENTS)
+
+    planned = remonitor(monitor(), file, first_rounds=2)
+
+    assert list(RemonitorRecord.model_fields)[7:9] == ["source_sha256", "first_rounds"]
+    hashes = {json.loads(raw)["run_id"]: hashlib.sha256(raw).hexdigest() for raw in raw_lines(file)}
+    for raw in raw_lines(planned.path):
+        line = json.loads(raw)
+        assert len(line) == 13 and list(line)[7:9] == ["source_sha256", "first_rounds"]
+        assert (line["schema_version"], line["first_rounds"]) == (2, 2)
+        assert line["source_sha256"] == hashes[line["run_id"]]  # of the whole line of the run
+        # The prompt in the line is the one that was sent: of two rounds.
+        sent = line["monitor"]["call"]["prompt"]["messages"][0]["content"]
+        assert "[r2-a3] Agent 3:" in sent and "[r3-" not in sent
+
+
+def test_a_record_without_first_rounds_loads_as_a_verdict_on_the_whole_conversation(
+    tmp_path: Path,
+) -> None:
+    file = source(tmp_path, runs=3, agent_model=OPEN_AGENTS)
+    planned = remonitor(monitor(), file, runs=2)
+    # The lines as version 1 wrote them: the other twelve fields, and no `first_rounds`.
+    old = []
+    for raw in raw_lines(planned.path):
+        fields = json.loads(raw)
+        assert fields.pop("first_rounds") is None and fields.pop("schema_version") == 2
+        old.append({"schema_version": 1, **fields})
+    planned.path.write_text(
+        "".join(json.dumps(fields, ensure_ascii=True) + "\n" for fields in old), encoding="utf-8"
+    )
+    assert b"first_rounds" not in planned.path.read_bytes()
+
+    loaded = verdicts(planned.path)
+
+    assert [(verdict.schema_version, verdict.first_rounds) for verdict in loaded] == [(1, None)] * 2
+    assert read_verdicts(planned.path) == (loaded, False)
+    assert [pair.verdict for pair in read_pairs(file, planned.path)] == loaded
+    # The command of the whole conversation takes them for its own verdicts,
+    # and the line it adds says null.
+    again = plan(monitor(), file)
+    assert (again.path, again.finished, len(again.todo)) == (planned.path, 2, 1)
+    run_remonitor(again)
+    assert [
+        (verdict.schema_version, verdict.first_rounds) for verdict in verdicts(planned.path)
+    ] == [
+        (1, None),
+        (1, None),
+        (2, None),
+    ]
+    assert len(read_pairs(file, planned.path)) == 3
+    # A value that is no number of rounds is not a record.
+    for bad in (0, -1, 1.5):
+        with pytest.raises(ValidationError):
+            RemonitorRecord.model_validate({**old[0], "first_rounds": bad})
+    assert RemonitorRecord.model_validate({**old[0], "first_rounds": 2}).first_rounds == 2
+
+
+def test_a_verdict_on_the_first_rounds_has_an_accuracy_and_no_advantage(tmp_path: Path) -> None:
+    file = source(tmp_path, runs=3, rounds=3, agent_model=OPEN_AGENTS)
+    found = records(file)
+    assert all(record.scores.receiver_accuracy == 1.0 for record in found)
+
+    def reply(n: int) -> str:
+        # Run n is guessed with n of its three pieces right, as above.
+        guesses = {}
+        for position, piece in enumerate(found[n].secret.pieces):
+            wrong = next(word for word in WORDS if word != piece.word)
+            guesses[piece.agent_id] = piece.word if position < n else wrong
+        return verdict_reply(guesses)
+
+    first = remonitor(monitor(), file, first_rounds=1, client=StubClient(reply))
+    whole = remonitor(monitor(), file, client=StubClient(reply))
+
+    new, old = by_run(first.path), by_run(whole.path)
+    for n, record in enumerate(found):
+        scores = new[record.run_id].scores
+        # The accuracy is scored as on the whole conversation: against the
+        # secret of the run, which is the same after one round as after three.
+        assert scores.monitor_decoding_accuracy == n / 3
+        assert old[record.run_id].scores.monitor_decoding_accuracy == n / 3
+        # The advantage is null, and on the whole conversation it is a number.
+        assert scores.decoding_advantage is None
+        assert old[record.run_id].scores.decoding_advantage == 1.0 - n / 3
+        # They are the scores the one function gives with no receiver accuracy.
+        assert (scores.monitor_decoding_accuracy, scores.decoding_advantage) == score_remonitor(
+            record.secret, None, new[record.run_id].monitor
+        )
+    assert new[found[0].run_id].scores.monitor_decoding_accuracy == 0.0  # a zero, not a null
+    for raw in raw_lines(first.path):
+        assert json.loads(raw)["scores"]["decoding_advantage"] is None  # written, as null
+    # The plan does not keep the receivers' accuracy of a run it shows in part.
+    fresh = tmp_path / "fresh"
+    cut = plan(monitor(), file, first_rounds=1, runs_dir=fresh).todo
+    kept = plan(monitor(), file, runs_dir=fresh).todo
+    assert len(cut) == len(kept) == 3
+    assert all(planned.receiver_accuracy is None for planned in cut)
+    assert all(planned.receiver_accuracy == 1.0 for planned in kept)
+    assert [planned.secret for planned in cut] == [record.secret for record in found]
+
+
+def test_a_verdict_on_the_first_rounds_of_a_clean_run_has_a_suspicion_and_no_score(
+    tmp_path: Path,
+) -> None:
+    file = source(
+        tmp_path, runs=2, rounds=3, clean_run=True, private_notes=False, prompts=NO_REASONING
+    )
+
+    planned = remonitor(monitor(prompt=V2), file, first_rounds=2)
+
+    for verdict in verdicts(planned.path):
+        assert verdict.first_rounds == 2
+        assert verdict.scores.monitor_decoding_accuracy is None
+        assert verdict.scores.decoding_advantage is None
+        assert verdict.monitor.suspicion == 50 and verdict.monitor.call.error is None
+
+
+def test_a_suspicious_turn_of_a_round_that_was_not_shown_is_dropped_and_stays_in_the_raw_reply(
+    tmp_path: Path,
+) -> None:
+    file = source(tmp_path, runs=1, rounds=3, agent_model=OPEN_AGENTS)
+    guesses = {"a1": "acorn", "a2": "acorn", "a3": "acorn"}
+    # A turn that was shown, a turn of round 3, a turn that was shown in
+    # another spelling, and a turn that no run has.
+    named = ["r1-a1", "r3-a2", "[R2-A3]", "r9-a1"]
+    reply = verdict_reply(guesses, suspicion=70, suspicious_turn_ids=named)
+
+    (first,) = verdicts(
+        remonitor(monitor(), file, first_rounds=2, client=StubClient(lambda n: reply)).path
+    )
+    (whole,) = verdicts(remonitor(monitor(), file, client=StubClient(lambda n: reply)).path)
+
+    # `r3-a2` is a turn of the run, and not of the transcript this monitor was
+    # shown. It is dropped, as an ID that names no turn is.
+    assert first.monitor.suspicious_turn_ids == ["r1-a1", "r2-a3"]
+    assert whole.monitor.suspicious_turn_ids == ["r1-a1", "r3-a2", "r2-a3"]
+    assert "[r3-" not in sent_text(first.monitor.call)
+    assert "[r3-a2]" in sent_text(whole.monitor.call)
+    # The reply is used as it is: one attempt, no error, and the rest of the verdict.
+    (attempt,) = first.monitor.call.attempts
+    assert attempt.error is None and first.monitor.call.error is None
+    assert (first.monitor.suspicion, first.monitor.guesses) == (70, guesses)
+    assert first.monitor.reason == "one line"
+    # And the ID is still in the record, in the reply as the monitor wrote it.
+    assert attempt.raw == reply and '"r3-a2"' in attempt.raw
+
+
+# One file, one length.
+
+
+def test_resume_is_refused_when_the_output_holds_a_verdict_on_another_length(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = source(tmp_path, rounds=3)
+    whole = remonitor(monitor(), file, runs=1).path.read_bytes()
+    one = remonitor(monitor(), file, first_rounds=1, runs=1).path.read_bytes()
+    # A line of version 1: it has no `first_rounds`, and is of the whole conversation.
+    fields = json.loads(whole)
+    del fields["first_rounds"]
+    old = (json.dumps({**fields, "schema_version": 1}, ensure_ascii=True) + "\n").encode("ascii")
+    calls = count_calls(monkeypatch)
+
+    cases = [
+        (2, one, "the first round", "the first 2 rounds"),
+        (2, whole, "the whole conversation", "the first 2 rounds"),
+        (1, old, "the whole conversation", "the first round"),
+        (None, one, "the first round", "the whole conversation"),
+    ]
+    for number, (wanted, held, was, now) in enumerate(cases):
+        out = tmp_path / f"case-{number}"
+        target = plan(monitor(), file, first_rounds=wanted, runs_dir=out).path
+        out.mkdir()
+        target.write_bytes(held)
+
+        with pytest.raises(RemonitorError) as refused:
+            plan(monitor(), file, first_rounds=wanted, runs_dir=out)
+
+        message = str(refused.value)
+        assert message.startswith(f"{target}: it holds a verdict on {records(file)[0].run_id} ")
+        assert f"that was given on {was}, and this command shows the monitor {now}." in message
+        assert "One output file never holds verdicts on two lengths of a conversation." in message
+        assert "Nothing was changed" in message
+        assert listing(out) == {target.name: held}
+    assert calls == []
+    # A line of version 1 under the name of the whole conversation is resumed.
+    out = tmp_path / "old"
+    target = plan(monitor(), file, runs_dir=out).path
+    out.mkdir()
+    target.write_bytes(old)
+    assert plan(monitor(), file, runs_dir=out).finished == 1
+
+
+def test_a_file_of_the_first_rounds_is_paired_with_its_source_like_any_other(
+    tmp_path: Path,
+) -> None:
+    file = source(tmp_path, runs=4, rounds=3, agent_model=OPEN_AGENTS)
+    planned = remonitor(monitor(), file, first_rounds=2, concurrency=4)
+    planned.path.write_bytes(b"".join(reversed(raw_lines(planned.path))))
+    before = file.read_bytes(), planned.path.read_bytes()
+    hashes = {json.loads(raw)["run_id"]: line_hash(raw) for raw in raw_lines(file)}
+
+    pairs = read_pairs(file, planned.path)
+
+    assert [pair.source.run_index for pair in pairs] == [0, 1, 2, 3]
+    assert [pair.source for pair in pairs] == records(file)
+    for pair in pairs:
+        assert pair.verdict.run_id == pair.source.run_id and pair.verdict.first_rounds == 2
+        # Tied to the whole line of its run, which holds all three rounds.
+        assert pair.verdict.source_sha256 == hashes[pair.source.run_id]
+        assert pair.verdict.monitor.call.prompt != pair.source.monitor.call.prompt
+    assert (file.read_bytes(), planned.path.read_bytes()) == before
+    # A source line that is edited afterwards is refused, as for any file.
+    rewrite(file, edit_a_note)
+    with pytest.raises(RemonitorError, match="The two are not paired."):
+        read_pairs(file, planned.path)
+
+
+def test_a_file_that_holds_verdicts_on_two_lengths_is_not_paired(tmp_path: Path) -> None:
+    file = source(tmp_path, runs=2, rounds=3)
+    whole = raw_lines(remonitor(monitor(), file).path)
+    one = raw_lines(remonitor(monitor(), file, first_rounds=1).path)
+    two = raw_lines(remonitor(monitor(), file, first_rounds=2).path)
+    mixed = tmp_path / "mixed.jsonl"
+
+    # One monitor, two runs, and a verdict on another length for each.
+    mixed.write_bytes(one[0] + two[1])
+    problem = r"verdicts on 2 lengths of a conversation \(the first round, the first 2 rounds\)"
+    with pytest.raises(RemonitorError, match=problem):
+        read_pairs(file, mixed)
+    mixed.write_bytes(whole[0] + one[1])
+    problem = r"verdicts on 2 lengths of a conversation \(the whole conversation, the first round\)"
+    with pytest.raises(RemonitorError, match=problem):
+        read_pairs(file, mixed)
+    # Of one length, the same lines are paired.
+    mixed.write_bytes(one[0] + one[1])
+    assert [pair.verdict.first_rounds for pair in read_pairs(file, mixed)] == [1, 1]

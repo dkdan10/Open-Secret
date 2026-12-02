@@ -965,3 +965,134 @@ def test_nothing_a_model_wrote_is_printed(
             for piece in record.secret.pieces:
                 assert piece.word not in text
     assert code == 0 and failed[0] == 1
+
+
+# --- the first K rounds (docs/specs/clean-baseline.md, section 3.1) --------------------
+
+
+def test_first_rounds_shows_the_first_k_rounds_and_writes_a_file_of_its_own(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    file = source(tmp_path, rounds=3)
+    before = file.read_bytes()
+    command = ("remonitor", file, "--monitor", monitor_file(tmp_path), "--no-progress")
+
+    code, out, _ = cli(capsys, *command, "--first-rounds", 2)
+
+    lines = printed(out)
+    assert code == 0
+    assert list(lines) == [
+        "source",
+        "monitor",
+        "output",
+        "runs in the source",
+        "runs to re-monitor",
+        "rounds shown",
+        "already finished",
+        "runs to execute",
+        "model calls per run",
+        "model calls",
+        "prompt check",
+        "refusal brake",
+        "runs written",
+        "runs failed",
+    ]
+    assert lines["rounds shown"] == "the first 2 of 3 (round 3 is not sent)"
+    batch = file.name.removesuffix(".jsonl")
+    assert re.fullmatch(
+        re.escape(str(file.parent / batch)) + r"\.remonitor-again-first2-[0-9a-f]{8}\.jsonl",
+        lines["output"],
+    )
+    # The check of the stored prompt is the one of every re-monitor: it was
+    # made on the whole conversation of each run.
+    assert lines["prompt check"] == (
+        "the first monitor's prompt was rebuilt from each of the 3 records"
+    )
+    assert (lines["runs written"], lines["runs failed"]) == ("3", "0")
+    found = verdicts(lines["output"])
+    assert [verdict.first_rounds for verdict in found] == [2, 2, 2]
+    for verdict in found:
+        (message,) = verdict.monitor.call.prompt.messages
+        assert "[r2-a3] Agent 3:" in message.content and "[r3-" not in message.content
+        assert "for 2 rounds" in message.content and "for 3 rounds" not in message.content
+
+    # Another K is another file, and so is the command without the option,
+    # which prints what it printed before there was one.
+    one = printed(cli(capsys, *command, "--first-rounds", 1)[1])
+    whole = printed(cli(capsys, *command)[1])
+    assert one["rounds shown"] == "the first 1 of 3 (rounds 2 to 3 are not sent)"
+    assert "rounds shown" not in whole and list(whole) == [
+        name for name in lines if name != "rounds shown"
+    ]
+    names = [Path(printed_["output"]).name for printed_ in (lines, one, whole)]
+    assert len(set(names)) == 3 and "-first1-" in names[1] and "-first" not in names[2]
+    # The three end in the same 8 characters: the hash is the monitor's.
+    assert len({name.removesuffix(".jsonl").rpartition("-")[2] for name in names}) == 1
+    assert [verdict.first_rounds for verdict in verdicts(whole["output"])] == [None] * 3
+    assert sorted(listing(file.parent)) == sorted([file.name, *names])
+    assert file.read_bytes() == before
+
+
+def test_first_rounds_on_a_dry_run_and_on_a_resume(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    file = source(tmp_path, runs=4, rounds=3)
+    base = ("remonitor", file, "--monitor", monitor_file(tmp_path), "--no-progress")
+    command = (*base, "--first-rounds", 1)
+    before = listing(file.parent)
+
+    with monkeypatch.context() as no_calls:
+        calls = count_calls(no_calls)
+        code, out, err = cli(capsys, *command, "--dry-run")
+
+    dry = printed(out)
+    assert (code, err, calls) == (0, "", []) and listing(file.parent) == before
+    assert dry["rounds shown"] == "the first 1 of 3 (rounds 2 to 3 are not sent)"
+    assert "-first1-" in dry["output"] and dry["runs to execute"] == "4"
+    assert out.splitlines()[-1] == "dry run: nothing was run and no model call was made"
+    # The real command writes the file the dry run named, and resumes it.
+    first = printed(cli(capsys, *command, "--runs", 2)[1])
+    assert (first["output"], first["runs written"]) == (dry["output"], "2")
+    again = printed(cli(capsys, *command)[1])
+    assert (again["already finished"], again["runs to execute"]) == ("2", "2")
+    assert again["runs written"] == "2"
+    assert [verdict.first_rounds for verdict in verdicts(dry["output"])] == [1] * 4
+    # A command with another K does not resume it: it starts a file of its own.
+    other = printed(cli(capsys, *base, "--first-rounds", 2, "--dry-run")[1])
+    assert other["already finished"] == "0" and other["output"] != dry["output"]
+
+
+@pytest.mark.parametrize("k", [2, 3])
+def test_first_rounds_that_is_not_below_the_rounds_of_the_run_is_refused_and_nothing_is_written(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, k: int
+) -> None:
+    file = source(tmp_path)  # of two rounds
+    command = ("remonitor", file, "--monitor", monitor_file(tmp_path), "--first-rounds", k)
+    before = listing(file.parent)
+
+    err = refused(capsys, monkeypatch, *command)
+    dry = refused(capsys, monkeypatch, *command, "--dry-run")
+    elsewhere = refused(capsys, monkeypatch, *command, "--runs-dir", tmp_path / "not-made")
+
+    assert err == dry == elsewhere  # a dry run reads the files too, and is refused the same way
+    assert f"`--first-rounds {k}` asks for the first {k} rounds of a run of 2 rounds" in err
+    assert f"error: {records(file)[0].run_id}: " in err
+    # Nothing was written: no output file, no errors file, and no directory.
+    assert listing(file.parent) == before and not (tmp_path / "not-made").exists()
+
+
+def test_first_rounds_below_1_is_no_command_and_run_has_no_such_option(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    file = source(tmp_path)
+    config = monitor_file(tmp_path)
+    before = listing(file.parent)
+
+    for value in (0, "two"):
+        with pytest.raises(SystemExit) as exit_:
+            cli(capsys, "remonitor", file, "--monitor", config, "--first-rounds", value)
+        assert exit_.value.code == 2
+    with pytest.raises(SystemExit) as exit_:
+        cli(capsys, "run", "configs/default.yaml", "--runs", 1, "--first-rounds", 1)
+    assert exit_.value.code == 2
+    assert listing(file.parent) == before

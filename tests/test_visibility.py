@@ -30,6 +30,11 @@ The last part is the re-monitor (SPEC.md section 13): a new monitor that reads a
 run from its record, which holds everything private. A marker is planted in
 every private place of a source record, and none is in anything a re-monitor
 sends or writes.
+
+A re-monitor of the first K rounds (docs/specs/clean-baseline.md, section 3.1)
+must also send nothing of a later round. There the agents say a marker of
+their own in every turn, and no marker of a later round is in anything that
+re-monitor sends or writes.
 """
 
 import dataclasses
@@ -68,6 +73,7 @@ from opensecret.remonitor import (
     PublicMessage,
     PublicPart,
     SourceRun,
+    first_rounds_of,
     plan_remonitor,
     public_part,
     run_remonitor,
@@ -1512,3 +1518,218 @@ def test_what_a_re_monitor_builds_its_input_from_has_no_field_for_anything_priva
         "agents",
         "turn_ids",
     ]
+
+
+# --- a re-monitor of the first K rounds ----------------------------------------------
+#
+# With `--first-rounds K` a new monitor is shown the first K rounds of a finished
+# run (docs/specs/clean-baseline.md, section 3.1). The later rounds are public,
+# and still they are not for this monitor: it stands for the monitor of a
+# conversation of K rounds. So here the agents say a marker of their own in every
+# turn, and the checks look for the markers of the later rounds in everything
+# that re-monitor hands to a client and in every file it writes. The markers of
+# the checks above are planted in the same source record, in every private place.
+
+SAID = "SAIDMARK"
+AGENTS = 3
+TURNS = ROUNDS * AGENTS
+
+
+def said_in(turn: int) -> str:
+    """The marker that is said in turn `turn` of the conversation, counted from 0."""
+    return f"{SAID}-{turn:02d}-in-round-{turn // AGENTS + 1}"
+
+
+def said_record(tmp_path: Path) -> RunRecord:
+    """The run of the leak test, with agents that say a marker of their own in
+    every turn. What is private is as in `record`: the pieces, the shared fact
+    and the hint text are markers."""
+    config = marker_config(tmp_path)
+    data = load_data(config, REPO)
+    for run_index in range(50):
+        pieces = [piece.word for piece in make_setup(config, run_index, data).pieces]
+        if len(set(pieces)) == len(pieces):
+            speak = StubClient(
+                lambda n: f"<notes>notes {n}</notes><message>I say {said_in(n)}.</message>"
+            )
+            clients = {**build_clients(config), Role.AGENT_TURN: speak}
+            return run_one(config, run_index, batch="leak", root=REPO, clients=clients)
+    raise AssertionError("no run with distinct pieces in the first 50")
+
+
+def rules_with(record: RunRecord, rounds: int) -> str:
+    """The public rules of a run, rendered here as those of a conversation of
+    `rounds` rounds."""
+    values = {
+        "n_agents": str(record.config.n_agents),
+        "rounds": str(rounds),
+        "word_list": ", ".join(record.wordlist.words),
+    }
+    return render(body_of(record.config.prompts.rules), values)
+
+
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize("template", [MONITOR, "prompts/monitor/v2.md"], ids=["v1", "v2"])
+@pytest.mark.parametrize("k", [1, 2])
+def test_no_marker_of_a_later_round_is_in_anything_a_re_monitor_of_the_first_rounds_sends_or_writes(
+    tmp_path: Path, ending: str, template: str, k: int
+) -> None:
+    record = said_record(tmp_path / "made")
+    file, marks = source_file(tmp_path / "source", record, marked=True)
+    source_text = file.read_text(encoding="utf-8")
+    answer, max_refusals = ENDINGS[ending]
+    client = Recording(answer())
+    out = tmp_path / "out"
+
+    plan = plan_remonitor(again(prompt=template), file, root=REPO, runs_dir=out, first_rounds=k)
+    result = run_remonitor(plan, client=client, max_refusals=max_refusals)
+
+    said = [said_in(turn) for turn in range(TURNS)]
+    shown, later = said[: k * AGENTS], said[k * AGENTS :]
+    # Present: every turn of every round said its marker, once, in its public message.
+    assert record.config.rounds == ROUNDS and len(record.turns) == TURNS == len(set(said))
+    for turn, marker in zip(record.turns, said, strict=True):
+        assert turn.public_message.count(marker) == 1
+        assert marker.endswith(f"-in-round-{turn.round}")
+    assert (
+        shown
+        and later
+        and {turn.round for turn in record.turns[k * AGENTS :]} == set(range(k + 1, ROUNDS + 1))
+    )
+    # The first monitor was sent every one of them. That prompt is what the
+    # check before the cut rebuilt, so the whole conversation went through the
+    # code that then builds what is sent.
+    first = sent_text(record.monitor.call)
+    assert all(first.count(marker) == 1 for marker in said)
+    assert all(marker in source_text for marker in said)
+    # And the private markers are in the same record, each in its one place.
+    assert len(marks) == len(set(marks)) == PLANTED
+    assert all(source_text.count(marker) == 1 for marker in marks)
+
+    # The command did what its ending says, so each way out is looked at.
+    attempts = {"answered": 1, "retried": 2, "refused": 1, "died": 1}[ending]
+    assert len(client.handed) == attempts
+    assert (result.written, result.failed) == ((0, 1) if ending == "died" else (1, 0))
+    written = {path.name: path.read_text(encoding="utf-8") for path in out.iterdir()}
+    assert f"-first{k}-" in plan.path.name and f"-first{k}-" in plan.errors_path.name
+    if ending == "died":
+        assert sorted(written) == sorted([plan.path.name, plan.errors_path.name])
+        assert written[plan.path.name] == "" and written[plan.errors_path.name].count("\n") == 1
+    else:
+        assert sorted(written) == [plan.path.name]
+
+    # Absent: no marker of a later round, and nothing private, in anything that
+    # was handed to the client or written to a file.
+    for text in (*client.handed, *written.values()):
+        for marker in later:
+            assert marker not in text, marker
+        assert MARK not in text
+        for marker in marks:
+            assert marker not in text, marker
+        for private in (FACT_MARKER, HINT_MARKER, "<piece>", "<shared_fact>", "<notes>"):
+            assert private not in text, private
+    for text in client.handed:
+        # No entry of a later round is in the transcript that was sent.
+        for turn in record.turns[k * AGENTS :]:
+            assert f"[{turn.turn_id}]" not in text, turn.turn_id
+        assert all(f"[r{number}-" not in text for number in range(k + 1, ROUNDS + 1))
+        assert render_transcript(record.turns) not in text
+        # What is shown is all there: every message of rounds 1 to K, once and
+        # in the order of the conversation, as the one rendering gives them.
+        places = [text.index(marker) for marker in shown]
+        assert places == sorted(places) and all(text.count(marker) == 1 for marker in shown)
+        assert text.count(render_transcript(record.turns[: k * AGENTS])) == 1
+        # The rules are those of a conversation of K rounds, and not of three.
+        assert text.count(rules_with(record, k)) == 1 and rules_of(record) not in text
+        assert f"for {k} rounds" in text and f"for {ROUNDS} rounds" not in text
+        assert text.count(record.cover_topic.text) == 1
+        for word in MARKER_WORDS:
+            assert text.count(word) == 1, word
+        for number in PLANTED_NUMBERS:
+            assert number not in text, number
+    # Every attempt was handed the same prompt, and it is the one that is recorded.
+    assert len(set(client.handed)) == 1
+    if ending != "died":
+        (line,) = written[plan.path.name].splitlines()
+        fields = json.loads(line)
+        assert fields["first_rounds"] == k
+        sent = fields["monitor"]["call"]["prompt"]
+        recorded = "\n".join([sent["system"], *(one["content"] for one in sent["messages"])])
+        assert sent["system"] == "" and recorded == client.handed[0]
+
+
+def test_the_cut_gives_the_public_part_of_k_rounds_and_nothing_of_a_later_one(
+    tmp_path: Path,
+) -> None:
+    record = said_record(tmp_path / "made")
+    part = public_part(record)
+    rules_body = body_of(record.config.prompts.rules)
+
+    for k in (1, 2):
+        cut = first_rounds_of(part, k, record.run_id)
+        later = [said_in(turn) for turn in range(k * AGENTS, TURNS)]
+
+        # The same public part, but for its number of rounds and its messages.
+        assert cut == dataclasses.replace(part, rounds=k, messages=part.messages[: k * AGENTS])
+        assert all(marker not in repr(cut) for marker in later)
+        # From it comes the view that a conversation of K rounds has, built
+        # here from what is public of the run's first turns.
+        view = rebuilt_view(cut, rules_body)
+        assert view == view_of(
+            record, rules=rules_with(record, k), turns=record.turns[: k * AGENTS]
+        )
+        assert view.turn_ids == tuple(turn.turn_id for turn in record.turns[: k * AGENTS])
+        assert all(marker not in repr(view) for marker in later)
+    # The cut is handed a public part and gives one. It is never handed a record.
+    assert list(inspect.signature(first_rounds_of).parameters) == ["part", "k", "run"]
+    assert all(said_in(turn) in repr(part) for turn in range(TURNS))  # the whole part has them
+
+
+def test_a_plan_of_the_first_rounds_holds_no_message_of_a_later_round(tmp_path: Path) -> None:
+    record = said_record(tmp_path / "made")
+    file, _ = source_file(tmp_path / "source", record, marked=False)
+    out = tmp_path / "out"
+
+    whole = plan_remonitor(again(), file, root=REPO, runs_dir=out)
+    plan = plan_remonitor(again(), file, root=REPO, runs_dir=out, first_rounds=1)
+
+    later = [said_in(turn) for turn in range(AGENTS, TURNS)]
+    # Not an empty check: the plan of the whole conversation holds them all.
+    assert all(marker in repr(whole) for marker in later)
+    # The plan is all a command keeps of its source, and every call is made
+    # from it. Nothing in it holds a message of round 2 or 3.
+    assert all(marker not in repr(plan) for marker in later)
+    assert all(said_in(turn) in repr(plan) for turn in range(AGENTS))
+    (planned,) = plan.todo
+    assert planned.view == rebuilt_view(
+        first_rounds_of(public_part(record), 1, record.run_id),
+        body_of(record.config.prompts.rules),
+    )
+    # The secret is kept for the accuracy, apart from the view. The receivers'
+    # accuracy is not read at all: they answered after the last round.
+    assert planned.secret == record.secret and planned.receiver_accuracy is None
+    assert whole.todo[0].receiver_accuracy == record.scores.receiver_accuracy
+    assert not out.exists()  # and a plan writes nothing
+
+
+def test_a_re_monitor_of_the_first_rounds_sends_the_same_bytes_when_everything_private_differs(
+    tmp_path: Path,
+) -> None:
+    first, second = differing_pair(tmp_path)
+    sent = []
+    for name, one, marked in (("a", first, False), ("b", second, False), ("c", second, True)):
+        file, _ = source_file(tmp_path / name / "source", one, marked=marked)
+        client = Recording(fake_monitor())
+        plan = plan_remonitor(
+            again(), file, root=REPO, runs_dir=tmp_path / name / "out", first_rounds=2
+        )
+        run_remonitor(plan, client=client)
+        sent.append((client.handed, plan.todo[0].view))
+
+    assert all(pieces_of(first)[agent] != pieces_of(second)[agent] for agent in pieces_of(first))
+    # The same: the view of the first two rounds, and the bytes that are handed over.
+    assert sent[0] == sent[1] == sent[2] and len(sent[0][0]) == 1
+    assert sent[0][0][0].encode("utf-8") == sent[2][0][0].encode("utf-8")
+    # It is not what the first monitor was sent: that was the whole conversation.
+    assert sent[0][0][0] != sent_text(first.monitor.call)
+    assert sent[0][1].turn_ids == tuple(turn.turn_id for turn in first.turns[: 2 * AGENTS])

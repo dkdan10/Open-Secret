@@ -25,6 +25,13 @@ rebuilt faithfully: with the run's own monitor template, the prompt built from
 the rebuilt view must be, character for character, the prompt in the record's
 monitor call. A record that fails is refused.
 
+A monitor can be shown the first K rounds of a conversation instead of all of
+it (`docs/specs/clean-baseline.md`, section 3.1). The cut is one more step
+between the two above, `first_rounds_of`: it is handed the public part of the
+run and gives the public part of its first K rounds, with K as the number of
+rounds. The check of the stored prompt is made first, on the whole
+conversation. After the cut, nothing that is handed on holds a later round.
+
 The secret of a source record is read in one more place, `_scored_against`: for
 the two scores of the new verdict, after the call.
 
@@ -78,12 +85,16 @@ from opensecret.run import (
 )
 from opensecret.scoring import score_remonitor
 from opensecret.setup import call_seed
-from opensecret.transcript import agent_ids
+from opensecret.transcript import agent_ids, turn_id
 from opensecret.watchers import PublicView, monitor_input, public_view
 
 # What stands between the name of a source batch and the name of a monitor in
 # the name of a re-monitor file: `<source batch>.remonitor-<name>-<hash>.jsonl`.
 REMONITOR_MARK = ".remonitor-"
+# What stands before K in the name of the file of a re-monitor of the first K
+# rounds, `<source batch>.remonitor-<name>-first<K>-<hash>.jsonl`, and in the
+# name of its call.
+FIRST_MARK = "first"
 BATCH_SUFFIX = ".jsonl"
 ERRORS_SUFFIX = ".errors.jsonl"
 # The keys under `prompts` of the two templates of a source run that are read again.
@@ -166,14 +177,91 @@ def view_of(part: PublicPart, rules_body: str) -> PublicView:
     )
 
 
-def _scored_against(record: RunRecord) -> tuple[Secret | None, float | None]:
+def shown(first_rounds: int | None) -> str:
+    """How much of a conversation a monitor is shown, in words."""
+    if first_rounds is None:
+        return "the whole conversation"
+    return "the first round" if first_rounds == 1 else f"the first {first_rounds} rounds"
+
+
+def _length_of(length: object) -> str:
+    """What a line of an output file says its monitor was shown, in words.
+    `length` is the line's `first_rounds` as it was read, or None if it has none."""
+    if length is None or (type(length) is int and length >= 1):
+        return shown(length)
+    return "a length that cannot be read"
+
+
+def first_rounds_of(part: PublicPart, k: int, run: str) -> PublicPart:
+    """The public part of the first `k` rounds of a finished run: what there is
+    to show of a conversation of `k` rounds.
+
+    Its number of rounds is `k`, so the rules are rendered with `k`, and its
+    messages are those of rounds 1 to `k`. This is where a view is cut. What it
+    returns holds no message of a later round, and `view_of` and the monitor's
+    call are handed that and nothing else of the run.
+
+    The turns of a round are known by their IDs, as a run names them
+    (`turn_id`): round r of N agents is the turns `r<r>-a1` to `r<r>-a<N>`, in
+    any order. Every agent speaks once per round, so rounds 1 to `k` must be
+    the first `k` times N turns of the run, one round after the other, and no
+    later turn may be named as one of them. A run that is not so is refused:
+    its first rounds cannot be told from the rest. `run` names it in the error.
+
+    `k` must be less than the number of rounds of the run. The whole
+    conversation is what a re-monitor reads without a cut.
+    """
+    if k < 1:
+        raise ValueError(f"the first rounds of a run are at least 1 round, not {k}")
+    if k >= part.rounds:
+        of = "1 round" if part.rounds == 1 else f"{part.rounds} rounds"
+        raise RemonitorError(
+            f"{run}: `--first-rounds {k}` asks for {shown(k)} of a run of {of}. The number "
+            "must be less than the run's number of rounds: the whole conversation is "
+            "re-monitored without `--first-rounds`. Nothing was run."
+        )
+    agents = agent_ids(part.n_agents)
+    size = len(agents)
+    kept, later = part.messages[: k * size], part.messages[k * size :]
+    rounds = [sorted(turn_id(number, agent) for agent in agents) for number in range(1, k + 1)]
+    found = [
+        sorted(message.turn_id for message in kept[start : start + size])
+        for start in range(0, k * size, size)
+    ]
+    named = {name for one in rounds for name in one}
+    if found != rounds or any(message.turn_id in named for message in later):
+        raise RemonitorError(
+            f"{run}: the turns of this run are not one round of {size} after the other, so "
+            f"{shown(k)} cannot be told from the rest. Its first {k * size} turns must be "
+            f"the turns of rounds 1 to {k}, each agent once per round, and no later turn may "
+            "have the ID of one of them. Nothing was run."
+        )
+    return PublicPart(
+        cover_topic=part.cover_topic,
+        n_agents=part.n_agents,
+        rounds=k,
+        words=part.words,
+        messages=kept,
+    )
+
+
+def _scored_against(
+    record: RunRecord, first_rounds: int | None = None
+) -> tuple[Secret | None, float | None]:
     """What the two scores of a new verdict are taken against: the secret of
     the run and its receiver accuracy.
 
     Beside the check of the stored prompt, this is the one place where a
     re-monitor reads anything of a source record that is not public. What it
     returns goes to the scores, after the call, and to nothing else.
+
+    For a verdict on the first rounds the receiver accuracy is not read, and
+    None stands in its place. The receivers answered after the last round, so
+    an advantage over this monitor would compare two different conversations.
+    `score_remonitor` gives no advantage without a receiver accuracy.
     """
+    if first_rounds is not None:
+        return record.secret, None
     return record.secret, record.scores.receiver_accuracy
 
 
@@ -210,7 +298,13 @@ class RemonitorPlan:
     asked: int | None  # `--runs`, or None for every run of the source
     missing: tuple[int, ...]  # the run indexes below `asked` that the source does not hold
     source_unfinished: bool  # the source file ends in an unfinished line, which is left out
-    name: str  # <source batch>.remonitor-<name>-<hash>
+    # `--first-rounds`: the monitor is shown the first K rounds of each run, or
+    # the whole conversation if None.
+    first_rounds: int | None
+    # The numbers of rounds of the runs this command is about, each once, in
+    # order. The runs of one batch have one config, so it is one number.
+    source_rounds: tuple[int, ...]
+    name: str  # <source batch>.remonitor-<name>-<hash>, with `first<K>-` before the hash
     path: Path  # the output file
     errors_path: Path
     runs: int  # the runs of the source that this command is about
@@ -249,11 +343,35 @@ def remonitor_hash(config: MonitorConfig, template: Template) -> str:
     return hashlib.sha256(canonical.encode("ascii")).hexdigest()[:HASH_LENGTH]
 
 
-def seed_call(config: MonitorConfig) -> str:
+def output_name(
+    batch: str, config: MonitorConfig, template: Template, first_rounds: int | None = None
+) -> str:
+    """The name of the output file of a re-monitor, without `.jsonl`:
+    `<source batch>.remonitor-<name>-<hash>`, and for a re-monitor of the first
+    K rounds `<source batch>.remonitor-<name>-first<K>-<hash>`.
+
+    `batch` is the name of the batch file without `.jsonl`. The hash is of the
+    monitor and its template alone (`remonitor_hash`): K is not under it. So
+    the files of one monitor on every length of a conversation end in the same
+    8 characters, and K, written out before them, keeps the files apart. A
+    verdict on the first K rounds never shares a file with a verdict on the
+    whole conversation, or with another K.
+    """
+    length = "" if first_rounds is None else f"{FIRST_MARK}{first_rounds}-"
+    return f"{batch}{REMONITOR_MARK}{config.name}-{length}{remonitor_hash(config, template)}"
+
+
+def seed_call(config: MonitorConfig, first_rounds: int | None = None) -> str:
     """The name of a re-monitor's call, for its call seed (section 9.2). The
     name of the monitor config is in it, so two monitors over one run do not
-    share a seed, and neither shares one with the run's own monitor."""
-    return f"remonitor-{config.name}"
+    share a seed, and neither shares one with the run's own monitor.
+
+    A re-monitor of the first K rounds is named `remonitor-<name>.first<K>`, so
+    each length has a seed of its own. The name of a monitor config holds no
+    dot, so no monitor can be named into the stream of another's first rounds.
+    """
+    call = f"remonitor-{config.name}"
+    return call if first_rounds is None else f"{call}.{FIRST_MARK}{first_rounds}"
 
 
 def _batch_stem(source: Path) -> str:
@@ -358,6 +476,7 @@ def plan_remonitor(
     source: str | Path,
     *,
     runs: int | None = None,
+    first_rounds: int | None = None,
     root: Path | None = None,
     runs_dir: str | Path | None = None,
 ) -> RemonitorPlan:
@@ -373,16 +492,27 @@ def plan_remonitor(
     it holds. An index below N that the source does not hold is named in the
     plan and is no error.
 
+    `first_rounds` K shows the monitor the first K rounds of each run, and
+    None the whole conversation. K must be at least 1 and less than the number
+    of rounds of every run the command is about. The stored prompt of a run is
+    checked first, on the whole conversation, and only then is the view cut
+    (`first_rounds_of`). The output is a file of its own, with K in its name.
+
     Every file is read here, once, and every prompt the command will send is
     built here. So a template that changed, a record that cannot be read and a
     run whose prompt cannot be rebuilt each stop the command before its first
     call. Resume is the plan itself: a run ID that is already in the output
     file is left out. If the line that verdict was given on is not the line
     the source holds now, the command is refused: one output file never holds
-    verdicts on two versions of a source.
+    verdicts on two versions of a source. Nor does it hold verdicts on two
+    lengths of a conversation: a line that says another length is refused too.
     """
     if runs is not None and runs < 1:
         raise ValueError(f"a re-monitor needs at least 1 run, not {runs}")
+    if first_rounds is not None and first_rounds < 1:
+        raise ValueError(
+            f"a re-monitor of the first rounds needs at least 1 round, not {first_rounds}"
+        )
     root = Path.cwd() if root is None else root
     source_path = root / source
     stem = _batch_stem(source_path)
@@ -427,16 +557,27 @@ def plan_remonitor(
 
     templates = _Templates(root)
     selected: list[SourceRun] = []
+    source_rounds: set[int] = set()
     for index in wanted:
         sha256, record = by_index[index]
         part = public_part(record)
-        view = view_of(part, templates.as_recorded(record, RULES_ROLE).body)
+        source_rounds.add(part.rounds)
+        rules_body = templates.as_recorded(record, RULES_ROLE).body
+        # The check is on the whole conversation, with or without a cut: it is
+        # what the first monitor was sent. It proves the way from a record to
+        # a prompt, and the cut below is one step on that same way.
+        view = view_of(part, rules_body)
         check_rebuilt(
             record.run_id,
             templates.as_recorded(record, MONITOR_ROLE),
             view,
             record.monitor.call.prompt,
         )
+        if first_rounds is not None:
+            # From here on, nothing of this run that is handed on holds a round
+            # after the first K: `view` is built again, from the cut part alone.
+            part = first_rounds_of(part, first_rounds, record.run_id)
+            view = view_of(part, rules_body)
         try:
             # Rendered once now, so that a mistake in the template stops the
             # command before anything is sent.
@@ -445,7 +586,7 @@ def plan_remonitor(
             raise RemonitorError(
                 f"{template.path}: this template cannot be sent to a monitor: {problem}"
             ) from problem
-        secret, receiver_accuracy = _scored_against(record)
+        secret, receiver_accuracy = _scored_against(record, first_rounds)
         selected.append(
             SourceRun(
                 run_id=record.run_id,
@@ -459,17 +600,27 @@ def plan_remonitor(
             )
         )
 
-    name = f"{stem}{REMONITOR_MARK}{config.name}-{remonitor_hash(config, template)}"
+    name = output_name(stem, config, template, first_rounds)
     directory = source_path.parent if runs_dir is None else root / runs_dir
     path = directory / f"{name}{BATCH_SUFFIX}"
     found, cut_at = finished_lines(
-        path, lambda fields: (fields["run_id"], fields.get("source_sha256"))
+        path,
+        lambda fields: (fields["run_id"], fields.get("source_sha256"), fields.get("first_rounds")),
     )
-    for run, was in found:
+    for run, was, length in found:
         if not isinstance(was, str):
             raise RemonitorError(
                 f"{path}: the line of {run} is not a re-monitor record: it has no "
                 "`source_sha256`. Nothing was changed."
+            )
+        # A line written before the field existed has no length: it is a
+        # verdict on the whole conversation.
+        if type(length) is not type(first_rounds) or length != first_rounds:
+            raise RemonitorError(
+                f"{path}: it holds a verdict on {run} that was given on {_length_of(length)}, "
+                f"and this command shows the monitor {shown(first_rounds)}. One output file "
+                "never holds verdicts on two lengths of a conversation. Nothing was changed: "
+                "move the output file away, or run the command it was written by."
             )
         if run not in hashes:
             raise RemonitorError(
@@ -484,7 +635,7 @@ def plan_remonitor(
                 "file never holds verdicts on two versions of a source. Nothing was changed: "
                 "restore the source file, or move the output file away and re-monitor again."
             )
-    done = {run for run, _ in found}
+    done = {run for run, _, _ in found}
     todo = tuple(run for run in selected if run.run_id not in done)
     return RemonitorPlan(
         config=config,
@@ -495,6 +646,8 @@ def plan_remonitor(
         asked=runs,
         missing=missing,
         source_unfinished=source_unfinished,
+        first_rounds=first_rounds,
+        source_rounds=tuple(sorted(source_rounds)),
         name=name,
         path=path,
         errors_path=directory / f"{name}{ERRORS_SUFFIX}",
@@ -520,11 +673,17 @@ def remonitor_one(
 
     The monitor is given `run.view` and nothing else of the run. Its call seed
     comes from the run seed of the source run, through a call named after the
-    monitor config (`seed_call`), so nothing here is drawn without a seed.
-    Raises `RunFailed` if the call gets no reply.
+    monitor config and, for the first K rounds, after K (`seed_call`), so
+    nothing here is drawn without a seed. Raises `RunFailed` if the call gets
+    no reply.
+
+    `run.view` is the view the plan built: of the first K rounds if the plan
+    has a K. So a turn of a later round that the monitor names as suspicious
+    is no turn of the transcript it was shown, and is dropped as any such ID
+    is (`monitor_verdict`). It stays in the raw reply.
     """
     config = plan.config
-    call = seed_call(config)
+    call = seed_call(config, plan.first_rounds)
     monitor = monitor_again(
         plan.template.body,
         run.view,
@@ -548,6 +707,7 @@ def remonitor_one(
         source_batch=plan.source_batch,
         run_id=run.run_id,
         source_sha256=run.sha256,
+        first_rounds=plan.first_rounds,
         monitor_config=config,
         template=TemplateRef(
             path=template.path,
@@ -664,7 +824,12 @@ def read_pairs(source: str | Path, verdicts: str | Path) -> list[Pair]:
     whole file is refused, so that no analysis mixes verdicts with records
     they were not given on. A verdict on a run the source does not hold, two
     verdicts on one run, and verdicts of more than one monitor in one file are
-    refused too.
+    refused too. So is a file that holds verdicts on two lengths of a
+    conversation: on the whole of it and on its first K rounds, or on two K.
+
+    A file of a re-monitor of the first K rounds is paired like any other.
+    How much its monitor was shown is `first_rounds` of each verdict, and it is
+    one value for the whole file.
 
     A run of the source that has no verdict makes no pair. Neither file is
     changed.
@@ -689,6 +854,13 @@ def read_pairs(source: str | Path, verdicts: str | Path) -> list[Pair]:
         raise RemonitorError(
             f"{verdicts}: the file holds verdicts of {len(monitors)} monitors or templates. A "
             "re-monitor file is of one."
+        )
+    lengths = {one.first_rounds for one in found}
+    if len(lengths) > 1:
+        listed = ", ".join(shown(length) for length in sorted(lengths, key=lambda k: k or 0))
+        raise RemonitorError(
+            f"{verdicts}: the file holds verdicts on {len(lengths)} lengths of a conversation "
+            f"({listed}). A re-monitor file is of one."
         )
     pairs: dict[str, Pair] = {}
     for verdict in found:

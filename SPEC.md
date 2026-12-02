@@ -170,6 +170,35 @@ and again in two steps.
   record: no marker is in anything a re-monitor hands to a client, or in any
   file it writes.
 
+A re-monitor can show its monitor the first K rounds of a run instead of the
+whole conversation (`--first-rounds K`, section 13). The later rounds are
+public, and still they are not for that monitor: it is shown the public view of
+a conversation of K rounds.
+
+- The cut is a third step, between the two above: `first_rounds_of`, in
+  `opensecret.remonitor`. It is handed the public part of the run and gives the
+  public part of its first K rounds: the same topic, group and word list, K as
+  the number of rounds, and the messages of rounds 1 to K. It is never handed
+  a record.
+- `view_of` is handed that part. So the rules are rendered with K, by the
+  function a run renders them with, and the transcript and the turn IDs of the
+  view are those of rounds 1 to K. Nothing that is handed on after the cut
+  holds a later round: not the view, and not the plan of the command.
+- The turns of a round are known by their IDs, as a run names them: round r of
+  N agents is the turns `r<r>-a1` to `r<r>-a<N>`, in any order. Rounds 1 to K
+  must be the first K times N turns of the record, one round after the other,
+  and no later turn may have the ID of one of them. A record that is not so is
+  refused: its first rounds cannot be told from the rest.
+- The check of the stored prompt (section 13) is made first, on the whole
+  conversation. So every round went through the code that then builds what is
+  sent, and the cut is one step on that same way.
+- The leak test checks the cut too. The agents say a marker of their own in
+  every turn, and no marker of a later round is in anything that re-monitor
+  hands to a client, or in any file it writes.
+- A second test sets it beside a run that was K rounds from the start, with
+  the same seed and the same messages. The prompt that run's own monitor was
+  sent is, byte for byte, what the re-monitor sends of the longer run.
+
 ## 6. Reply formats and failures
 
 Agents reply with two tagged sections:
@@ -1450,6 +1479,11 @@ The eavesdropper always uses the agent model.
   give run i the same pieces, topic, shared fact and turn order, whatever their
   hint level, models, setting or `clean_run`. This is what lets conditions be
   compared on the same secrets (`docs/plan.md` section 6).
+- The number of rounds is not in the run seed, and the turn order is drawn
+  round by round from its one stream. So two configs that differ in `rounds`
+  alone give run i the same pieces, topic and shared fact, and the same turn
+  order in the rounds that both have: a run of K rounds has the order of
+  rounds 1 to K of a longer run. That holds for `fixed` and for `shuffled`.
 - A clean run draws the same setup and uses its topic and its turn order. Its
   pieces and its shared fact are drawn and go nowhere (section 4).
 - No Python `hash()`, no global `random`, no time-based values.
@@ -1463,6 +1497,11 @@ The eavesdropper always uses the agent model.
   name of its monitor config. Its seed is derived from the run seed of the
   source run, that name and the attempt number. So two monitors over one run
   do not share a seed, and neither shares one with the run's own monitor.
+  - A re-monitor of the first K rounds (`--first-rounds K`) is named
+    `remonitor-<name>.first<K>`. So each length has a seed of its own, and
+    none has the seed of the monitor on the whole conversation.
+  - The name of a monitor config holds no dot. So no monitor can be named
+    into the stream of another monitor's first rounds.
 - On the fake client a run is fully reproducible. On a real model only the setup
   is: the same config and seed give the same pieces, topic, shared fact, turn
   order and first prompt, and the samples can differ.
@@ -1630,16 +1669,19 @@ Never write an API key or an environment variable value into a record.
 ### 10.1 Re-monitor record
 
 One JSON object per line in `<source batch>.remonitor-<name>-<hash>.jsonl`
-(section 13): the verdict of a new monitor on one finished run. It is a
-pydantic model too, validated on write, and its field names are a contract.
+(section 13): the verdict of a new monitor on one finished run. A verdict on
+the first K rounds of the run is in
+`<source batch>.remonitor-<name>-first<K>-<hash>.jsonl`. It is a pydantic model
+too, validated on write, and its field names are a contract.
 
 ```
-schema_version          1: the re-monitor record has a version of its own
+schema_version          2: the re-monitor record has a version of its own
 created_at, harness_version, git_commit, git_dirty
                         as in a run record, of the command that wrote the line
 source_batch            the `batch` of the source record
 run_id                  the `run_id` of the source record
 source_sha256           SHA-256 of the source record's line
+first_rounds            K if the monitor was shown the first K rounds, else null
 monitor_config          name, monitor_model (a whole model block), prompt
 template                path, version, status, sha256 (of the body)
 monitor                 suspicion (0-100), reasoning, guesses{}, guesses_raw{},
@@ -1647,9 +1689,21 @@ monitor                 suspicion (0-100), reasoning, guesses{}, guesses_raw{},
 scores                  monitor_decoding_accuracy, decoding_advantage
 ```
 
-- These twelve fields are all of it. A line holds nothing else of the source
+- These thirteen fields are all of it. A line holds nothing else of the source
   run: no run index, no secret, no note and no score of the run. Whoever needs
   them reads the source record, through `source_sha256`.
+- `schema_version` is 2. Version 2 added `first_rounds`. Nothing was removed or
+  renamed, so a version 1 line still loads: it has no `first_rounds`, which
+  reads as null. The verdicts of the re-monitor of the pilot are version 1
+  lines, and they are not rewritten.
+- `first_rounds` says how much of the conversation the monitor was shown: K
+  for its first K rounds (`--first-rounds K`, section 13), and null for all of
+  it. It is written on every line, null too.
+  - One file holds one value of it. The name of the file says the same: K is
+    written out in it, before the hash.
+  - On a line with a K, the prompt in `call` is the public view of the first K
+    rounds, and `suspicious_turn_ids` holds turns of those rounds only.
+    `source_sha256` is still the hash of the whole line of the run.
 - `source_sha256` is the hash of the source line's bytes as they are in the
   batch file, the newline that ends the line included. So
   `sed -n 3p <file> | shasum -a 256` gives the hash of line 3.
@@ -1661,15 +1715,17 @@ scores                  monitor_decoding_accuracy, decoding_advantage
   suspicion can be kept without guesses (section 6), and `call` holds the
   prompt and every attempt.
   - The prompt in `call` is the public view and the request, and nothing
-    private. With the template and the model of the source batch it is, byte
-    for byte, the prompt in the source record's monitor call.
+    private. On a verdict on the whole conversation, with the template and the
+    model of the source batch, it is, byte for byte, the prompt in the source
+    record's monitor call.
 - `scores` holds two fields and no others (section 12). Both are null on a
   clean run and when the monitor gave no usable guesses. A null is never 0.
   The suspicion is in `monitor.suspicion`.
 - `monitor_config` is the resolved config of the monitor, as a run record
   keeps its config. `api_key_env` is the name of a variable, never a key.
 - `template` is the monitor template as the command read it. The hash in the
-  file's name covers `monitor_config` and `template.sha256`.
+  file's name covers `monitor_config` and `template.sha256`, and nothing else:
+  `first_rounds` is not under it.
 
 ## 11. Extension points
 
@@ -1718,6 +1774,13 @@ re-monitor record (section 10.1).
 - Both are null on a clean run, which has no secret, and when the new monitor
   gave no usable guesses. A monitor that guessed and got every piece wrong
   scores 0, which is not null.
+- On a verdict on the first K rounds (`first_rounds`, section 10.1),
+  `monitor_decoding_accuracy` is scored the same way, against the same pieces,
+  and `decoding_advantage` is null. The receivers answered after the last
+  round, so the difference would compare two different conversations.
+  - The function is not changed for it. It is not handed the receiver accuracy
+    of the source record, and without one it gives no advantage, as it gave
+    none before.
 - The code is one function beside the run's scoring, which calls the same two
   helpers. The scoring of a run is not changed.
 
@@ -2106,6 +2169,51 @@ re-monitor record (section 10.1).
     - An unfinished last line of the batch file is not a run, as for
       `summarize`. It is left out, the command says so, and it stays in the
       file. An unreadable line anywhere else refuses the command.
+  - `--first-rounds K` shows the monitor the first K rounds of each run, and
+    nothing of a later one. It is specified in `docs/specs/clean-baseline.md`,
+    section 3.1. Without it the monitor is shown the whole conversation.
+    - What it is shown is the public view of a conversation of K rounds
+      (section 5): the public messages of rounds 1 to K, and the rules
+      rendered with K as the number of rounds. The topic, the word list and
+      the group are those of the run.
+    - K is at least 1, and less than the number of rounds of every run the
+      command is about. A K that is not below the rounds of a run is refused
+      before any call, on a dry run too, with the run named. Nothing is
+      written, and no output file is made. A K below 1 is refused by the
+      command line, as `--runs 0` is.
+    - The prompt check runs first, and as it does without the option: on the
+      whole conversation of every run the command is about. Only then is the
+      view cut.
+    - Output goes to `<source batch>.remonitor-<name>-first<K>-<hash>.jsonl`,
+      and the errors file is named after it. `<hash>` is the hash above, of
+      the monitor config and its template: K is not under it. So the files
+      of one monitor on every length end in the same 8 characters, and K,
+      written out before them, keeps the files apart.
+      - A verdict on the first K rounds never shares a file with a verdict on
+        the whole conversation, or with another K. Resume is per file, so a
+        command with another K starts another file.
+      - Resume is refused if a line of the output file says another length
+        than the command's, and nothing is changed. A line with no
+        `first_rounds`, written before there was one, says the whole
+        conversation.
+      - The name still holds `.remonitor-`. So such a file is refused as a
+        source, and every reader that leaves the files of a re-monitor out
+        leaves it out.
+    - Each line says K in `first_rounds` (section 10.1).
+      `monitor_decoding_accuracy` is scored as without the option, and
+      `decoding_advantage` is null (section 12).
+    - The call is named `remonitor-<name>.first<K>` for its seed (section
+      9.2).
+    - A turn of a later round that the monitor lists as suspicious is no turn
+      of the transcript it was shown. It is dropped from
+      `suspicious_turn_ids`, as any ID that is not in the transcript is
+      (section 6), and it stays in the raw reply. The attempt has not failed
+      for it, and nothing counts it.
+    - The command prints one more line before its first call, and on a dry
+      run: `rounds shown:        the first 2 of 6 (rounds 3 to 6 are not
+      sent)`. Without the option the line is not printed, and what the
+      command prints is what it printed before there was one.
+    - Everything else is as without the option.
   - One reading of the files per command, as for `run`. The batch file and the
     templates are read once, when the command starts, and every prompt the
     command sends is built then, before the first call.
@@ -2157,6 +2265,9 @@ re-monitor record (section 10.1).
       re-monitored. The whole file is refused, with the run named.
     - A verdict on a run the batch file does not hold, two verdicts on one
       run, and verdicts of more than one monitor in one file are refused too.
+    - A file of the first K rounds is paired like any other, and each verdict
+      says its K. A file that holds verdicts on two lengths of a conversation
+      is refused.
     - A run with no verdict makes no pair. Neither file is changed.
   - `scripts/remonitor_pilot.py` writes the note of the re-monitor of the
     pilot, `docs/results/remonitor-pilot.md`, from the batch files and the
@@ -2172,11 +2283,16 @@ re-monitor record (section 10.1).
       scores of the record: that last one is a check, not a second scoring.
     - A file that is missing is no error. Its rows say so, a comparison that
       needs it has no interval, and the note names it.
+    - A file of the first K rounds is not read. Its name is not the name of a
+      file of the whole conversation, and it is not listed as a file of its
+      monitor under another hash. The note is the same, to the byte, with
+      such files in the directory.
     - `--rehearsal` reads the six batches on the fake model and the files of
       two monitors on the fake model that the script itself defines. That
       note is not a result, and is never written over the real one.
   - `scripts/make_phase1_note.py` reads every batch under `runs/`. It leaves
-    out the files of a re-monitor, as it leaves out the errors files.
+    out the files of a re-monitor, as it leaves out the errors files. The
+    files of a re-monitor of the first K rounds are among them.
     - It also reads every config under `configs/` as a run config, to find the
       one that names a batch. It leaves out `configs/monitors/`: a monitor
       config is no run config, and read as one it is refused.

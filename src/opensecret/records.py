@@ -28,8 +28,11 @@ from opensecret.data import CoverTopic, WordList
 # Nothing was removed or renamed, so a version 1 record reads as a version 2
 # record that has no null in those three places.
 SCHEMA_VERSION = 2
-# The re-monitor record has a version of its own.
-REMONITOR_SCHEMA_VERSION = 1
+# The re-monitor record has a version of its own. Version 2: `first_rounds`,
+# for a verdict on the first rounds of a conversation (section 13). Nothing was
+# removed or renamed, so a version 1 record reads as a version 2 record of the
+# whole conversation: it has no `first_rounds`, which is null.
+REMONITOR_SCHEMA_VERSION = 2
 
 
 class _Record(BaseModel):
@@ -298,6 +301,10 @@ class RemonitorRecord(_Record):
     It holds nothing of the source run but what ties it to that run: the batch,
     the run ID and the hash of the line that was read. Everything else of the
     run is read from the source record, through that hash.
+
+    A verdict on the first K rounds of the run is in a file of its own,
+    `<source batch>.remonitor-<name>-first<K>-<hash>.jsonl`, and says so in
+    `first_rounds`.
     """
 
     schema_version: int
@@ -310,6 +317,10 @@ class RemonitorRecord(_Record):
     # Of the source record's line as it was in the file, its newline included
     # (`line_hash`): a verdict is of that exact record and of no other.
     source_sha256: str
+    # How much of the conversation the monitor was shown: its first K rounds,
+    # or None for all of it. A line written before the field existed has none,
+    # and it is a verdict on the whole conversation.
+    first_rounds: int | None = Field(default=None, ge=1)
     monitor_config: MonitorConfig
     template: TemplateRef
     monitor: MonitorResult  # the new verdict, in the shape a run record gives it

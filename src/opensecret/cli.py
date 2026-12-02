@@ -4,9 +4,10 @@
                                  [--allow-paid --max-runs M] [--max-refusals R]
                                  [--no-progress]
     python -m opensecret.cli remonitor <batch file> --monitor <monitor config>
-                                 [--runs N] [--concurrency K] [--dry-run]
-                                 [--runs-dir DIR] [--allow-paid --max-runs M]
-                                 [--max-refusals R] [--no-progress]
+                                 [--runs N] [--first-rounds K] [--concurrency K]
+                                 [--dry-run] [--runs-dir DIR]
+                                 [--allow-paid --max-runs M] [--max-refusals R]
+                                 [--no-progress]
     python -m opensecret.cli show <file> <run_id>
     python -m opensecret.cli summarize <file> [--per-run]
 
@@ -16,7 +17,9 @@ from the repo root.
 `remonitor` runs a new monitor over the finished runs of a batch file: one
 monitor call per run, and one line per run in a new file beside it. The batch
 file is only read. The guard, the brake, the progress display, resume and the
-errors file are those of `run`, through the same code.
+errors file are those of `run`, through the same code. With `--first-rounds K`
+the monitor is shown the first K rounds of each run and nothing of a later
+one, and the verdicts go to a file of their own, with K in its name.
 
 The paid-run guard: a config that names any provider but `fake` costs money to
 run. Such a command is refused unless it is given both `--allow-paid` and
@@ -130,6 +133,22 @@ def _indexes(indexes: Sequence[int]) -> str:
     return f"run {'index' if len(indexes) == 1 else 'indexes'} {listed}"
 
 
+def _rounds_shown(first_rounds: int, source_rounds: Sequence[int]) -> str:
+    """What a re-monitor of the first rounds shows its monitor, and what it
+    does not send, in words. `source_rounds` is the numbers of rounds of the
+    runs it reads: one number for the runs of one batch."""
+    if len(source_rounds) != 1:
+        have = " and ".join(str(rounds) for rounds in source_rounds)
+        return f"the first {first_rounds} of each run (the runs have {have} rounds)"
+    (rounds,) = source_rounds
+    later = (
+        f"round {rounds} is"
+        if rounds == first_rounds + 1
+        else f"rounds {first_rounds + 1} to {rounds} are"
+    )
+    return f"the first {first_rounds} of {rounds} ({later} not sent)"
+
+
 def describe_remonitor(plan: RemonitorPlan, max_refusals: int = DEFAULT_MAX_REFUSALS) -> str:
     """What a `remonitor` command will do, as the lines it prints before it starts."""
     block = plan.config.monitor_model
@@ -147,9 +166,13 @@ def describe_remonitor(plan: RemonitorPlan, max_refusals: int = DEFAULT_MAX_REFU
     ]
     if plan.missing:
         lines.append(f"not in the source:   {len(plan.missing)} ({_indexes(plan.missing)})")
+    if plan.first_rounds is not None:
+        # Only with `--first-rounds`: without it the lines are as they were.
+        lines.append(f"rounds shown:        {_rounds_shown(plan.first_rounds, plan.source_rounds)}")
     lines += [
         *_counts(plan),
-        # A plan exists only if this held for every run it is about.
+        # A plan exists only if this held for every run it is about. It is made
+        # on the whole conversation, with `--first-rounds` too.
         f"prompt check:        the first monitor's prompt was rebuilt from each of the "
         f"{plan.runs} records",
         *_closing(plan, max_refusals),
@@ -351,7 +374,12 @@ def _remonitor(args: argparse.Namespace) -> int:
     try:
         config = load_monitor_config(args.monitor)
         plan = plan_remonitor(
-            config, args.file, runs=args.runs, root=Path("."), runs_dir=args.runs_dir
+            config,
+            args.file,
+            runs=args.runs,
+            first_rounds=args.first_rounds,
+            root=Path("."),
+            runs_dir=args.runs_dir,
         )
         client = None
         if not args.dry_run:
@@ -470,6 +498,14 @@ def _parser() -> argparse.ArgumentParser:
         type=_at_least_one,
         metavar="N",
         help="re-monitor run indexes 0 to N-1 only (default: every run of the file)",
+    )
+    remonitor.add_argument(
+        "--first-rounds",
+        type=_at_least_one,
+        metavar="K",
+        help="show the monitor the first K rounds of each run and nothing of a later one. K "
+        "must be less than the number of rounds of the runs. The output is a file of its "
+        "own, with K in its name (default: the whole conversation)",
     )
     _batch_flags(
         remonitor,
