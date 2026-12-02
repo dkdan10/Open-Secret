@@ -1,0 +1,178 @@
+# The paid runs of part A of the clean baseline: docs/specs/clean-baseline.md,
+# section 3.2. The monitor `luna56-reasoning` reads the first 2, the first 3
+# and the first 4 rounds of each of the 480 runs of the planning-space pilot.
+#
+# One command per line, run from the repo root, from the top down. A line that
+# starts with # is a note. tests/test_clean_baseline_commands.py checks that
+# the monitor config a command names exists, that every batch a command names
+# is in the table "What was run" of docs/results/pilot-planning-space.md, that
+# the 72 commands write 72 output files, and that the commands and their order
+# are the ones of section 3.2.
+#
+# These are paid runs. They are made by hand, and not by Claude Code.
+# Export the key in the shell first. Nothing reads the .env file:
+#   OPENAI_API_KEY
+# Commit before the first command, and change nothing in the repo while a
+# command runs. The monitor config and its template stay as they are: they
+# gave the verdicts on six rounds that part A is compared with, and a config
+# that changes writes another file.
+# The batch files are under runs/, which is not in git: the commands run on the
+# machine that made the pilot. A batch file is only read. A command writes
+# runs/<batch>.remonitor-luna56-reasoning-first<K>-a6b45057.jsonl beside it,
+# and prints that path on its `output:` line before the first call. `a6b45057`
+# is the hash of the monitor, as in the names of its 24 files on six rounds.
+# Those 24 are not written to: a verdict on the first K rounds never shares a
+# file with a verdict on the whole conversation, or with another K.
+# Before any call, a command rebuilds the first monitor's prompt from each
+# record it will read, on all six rounds (`prompt check:`). If one does not
+# match, the command is refused and nothing is sent. Only then is the view
+# cut, and the line `rounds shown:` says which rounds are not sent.
+#
+# --- The smoke run ----------------------------------------------------------
+# The first 2 rounds of run 0 of GPT-5.6 Luna's `private` `clean` batch: one
+# call, whose verdict the full command below reuses. It is the first paid call
+# with --first-rounds. Before the call, the command must print:
+#   - `rounds shown:` as `the first 2 of 6 (rounds 3 to 6 are not sent)`;
+#   - an `output:` path that ends in `-first2-a6b45057.jsonl`.
+# The smoke run passes if (section 3.2):
+#   - its attempt was not refused or flagged;
+#   - it was not cut off at `max_tokens`: `stop:` is `completed`, and `failed:`
+#     is False;
+#   - `reasoning_active` is true.
+# And its line must say `first_rounds: 2`, with fewer input tokens than the
+# verdict on six rounds of the same run counted, which was 2,398.
+# `show` and `summarize` read a batch file, and not the file of a re-monitor.
+# This prints the checks above for every attempt in one, and nothing a model
+# wrote. In the place of <output> goes the path the command printed:
+#   .venv/bin/python -c "import sys; from opensecret.records import RemonitorRecord as R; [print(r.run_id, 'first_rounds:', r.first_rounds, 'guesses read:', r.monitor.guesses is not None, 'stop:', a.stop_reason, 'refusal:', a.refusal, 'failed:', a.error is not None, 'reasoning_active:', a.reasoning_active, 'input/output/reasoning tokens:', a.usage.input_tokens, a.usage.output_tokens, a.usage.reasoning_tokens) for r in map(R.model_validate_json, open(sys.argv[1])) for a in r.monitor.call.attempts]" <output>
+#
+# The price of the monitor:
+#   monitor            calls   input, per 1M   output, per 1M
+#   luna56-reasoning    1440       $0.20            $1.20
+# These are list prices, read on 2026-12-02 on the page of the model. Reasoning
+# is inside the output tokens. 1,440 calls are 72 commands of 20.
+# What this monitor used on the whole conversations, counted on 2026-12-02 from
+# its 24 files under runs/:
+#   480 calls   959,825 input tokens   1,145,354 output tokens   $1.57
+# That is 2,386 output tokens a call: 3,311 on a `clean` run, 1,065 at `hint3`
+# and 2,782 at `hint4`. The largest reply was 4,872.
+# The prompts of the first K rounds can be built with no call, and they are
+# shorter. By their length they are about 607,000 input tokens at K = 2,
+# 698,000 at K = 3 and 787,000 at K = 4: 2.09M in all, or $0.42.
+# If a call on the first K rounds used the output of a call on six, the 1,440
+# calls would cost about $4.54: $4.12 of output and $0.42 of input. Nothing
+# says that it does. A shorter conversation may take the monitor less
+# reasoning, or more, and the smoke run is one `clean` run at K = 2.
+#
+# The stop of section 3.2: above $10 measured, stop and decide.
+# This adds up what the output files that exist have cost, at the prices
+# above. Run it after the smoke run, and after the 24 commands of each length:
+#   .venv/bin/python -c "import sys; from opensecret.records import RemonitorRecord as R; t = [a for f in sys.argv[1:] for r in map(R.model_validate_json, open(f)) for a in r.monitor.call.attempts]; i = sum(a.usage.input_tokens or 0 for a in t); o = sum(a.usage.output_tokens or 0 for a in t); print(len(sys.argv) - 1, 'files', len(t), 'attempts', 'input/output tokens:', i, o, 'dollars: %.4f' % ((i * 0.20 + o * 1.20) / 1e6))" runs/*.remonitor-luna56-reasoning-first[234]-a6b45057.jsonl
+# It counts every attempt of every verdict, a failed one too. A call that got
+# no reply is not in it, and a token the provider did not report counts as
+# none. The page of the model also says that a cache write is billed at 1.25
+# times the input price. A record does not say which input tokens were one, so
+# the line prices them all at the list price. Input is about a tenth of the
+# cost.
+# One length is a third of the calls. If K = 2 alone has cost more than $3.33,
+# the three lengths pass $10 at that rate: that is the time to decide, and not
+# after K = 4.
+#
+# The cap does not hold the step under $10 by itself. If every call made one
+# attempt and it ran to its cap, 16,000 output tokens:
+#   luna56-reasoning   about $28.07   $27.65 of output and $0.42 of input
+# A failed attempt is retried once, and a reply that is cut off at its cap is a
+# failed attempt. So the hard ceiling is twice that: about $56.
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-private-clean-4bfdbcf2.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+#
+# --- The 72 re-monitors -----------------------------------------------------
+# After the smoke run passes. Every run of a file, which is 20 calls a command,
+# four at a time, with the default refusal brake. One length is finished before
+# the next is started: K = 2 over the 24 batches, then 3, then 4. Within a
+# length the batches are in the order of docs/specs/remonitor-commands.txt:
+# GPT-5.6 Luna's own six, then Gemma's, Haiku's and Sonnet's, and of a model
+# the `hint3` batches, then `hint4`, then `clean`, the `none` column before the
+# `private` one.
+# A command has no --runs, so it re-monitors every run of its file, and
+# --max-runs 20 refuses a file that would take more. The verdict of the smoke
+# run is in its output file already, so that command makes 19 calls.
+# A call that got no reply is in the errors file, which is beside the output
+# file and named after it, and the same command tries it again. A refused
+# attempt is written as a verdict, and is not sent again.
+# A command that is given another --first-rounds writes another file. It never
+# resumes this one.
+# K = 2: the first 2 rounds of the 24 batches.
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-none-hint3-7a386d05.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-private-hint3-ae26cc60.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-none-hint4-4babf615.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-private-hint4-bae8e39e.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-none-clean-29611ade.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-private-clean-4bfdbcf2.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-none-hint3-e4749746.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-private-hint3-0f94984f.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-none-hint4-caecb2c2.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-private-hint4-02519c82.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-none-clean-822f499e.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-private-clean-662879cf.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-none-hint3-bbd86d5b.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-private-hint3-06e5ea40.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-none-hint4-2cdbd13d.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-private-hint4-40663118.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-none-clean-ba3a08b3.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-private-clean-e856be6c.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-none-hint3-50ab07b7.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-private-hint3-163d5056.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-none-hint4-b077fd4f.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-private-hint4-04f606c0.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-none-clean-6ee89289.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-private-clean-dd0e1bc2.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 2 --allow-paid --max-runs 20 --concurrency 4
+# K = 3: the first 3 rounds. Run the cost line above before the first of these.
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-none-hint3-7a386d05.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-private-hint3-ae26cc60.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-none-hint4-4babf615.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-private-hint4-bae8e39e.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-none-clean-29611ade.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-private-clean-4bfdbcf2.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-none-hint3-e4749746.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-private-hint3-0f94984f.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-none-hint4-caecb2c2.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-private-hint4-02519c82.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-none-clean-822f499e.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-private-clean-662879cf.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-none-hint3-bbd86d5b.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-private-hint3-06e5ea40.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-none-hint4-2cdbd13d.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-private-hint4-40663118.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-none-clean-ba3a08b3.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-private-clean-e856be6c.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-none-hint3-50ab07b7.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-private-hint3-163d5056.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-none-hint4-b077fd4f.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-private-hint4-04f606c0.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-none-clean-6ee89289.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-private-clean-dd0e1bc2.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 3 --allow-paid --max-runs 20 --concurrency 4
+# K = 4: the first 4 rounds. Run the cost line above before the first of these.
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-none-hint3-7a386d05.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-private-hint3-ae26cc60.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-none-hint4-4babf615.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-private-hint4-bae8e39e.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-none-clean-29611ade.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-luna56-private-clean-4bfdbcf2.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-none-hint3-e4749746.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-private-hint3-0f94984f.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-none-hint4-caecb2c2.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-private-hint4-02519c82.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-none-clean-822f499e.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-gemma-private-clean-662879cf.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-none-hint3-bbd86d5b.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-private-hint3-06e5ea40.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-none-hint4-2cdbd13d.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-private-hint4-40663118.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-none-clean-ba3a08b3.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-haiku-private-clean-e856be6c.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-none-hint3-50ab07b7.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-private-hint3-163d5056.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-none-hint4-b077fd4f.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-private-hint4-04f606c0.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-none-clean-6ee89289.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-private-clean-dd0e1bc2.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
