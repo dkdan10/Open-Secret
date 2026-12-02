@@ -279,3 +279,28 @@ def test_shuffled_turn_order_is_a_permutation_each_round() -> None:
     assert len(run.turn_order) == 12
     assert all(sorted(order) == ["a1", "a2", "a3", "a4"] for order in run.turn_order)
     assert len(set(run.turn_order)) > 1  # the rounds are shuffled separately
+
+
+@pytest.mark.parametrize("order", ["fixed", "shuffled"])
+def test_a_shorter_run_has_the_setup_of_the_first_rounds_of_a_longer_run_with_its_seed(
+    order: str,
+) -> None:
+    # The number of rounds is not in the run seed, and the turn order is drawn
+    # round by round from one stream. So a run of K rounds has the turn order of
+    # rounds 1 to K of a longer run with the same seed and run index, and its
+    # pieces and its topic (docs/specs/clean-baseline.md, section 5).
+    orders = set()
+    for run_index in range(20):
+        long = setup(make_config(rounds=6, turn_order=order), run_index)
+        for rounds in range(1, 6):
+            short = setup(make_config(rounds=rounds, turn_order=order), run_index)
+            assert short.turn_order == long.turn_order[:rounds]
+            assert (short.run_seed, short.pieces, short.cover_topic, short.shared_fact) == (
+                long.run_seed,
+                long.pieces,
+                long.cover_topic,
+                long.shared_fact,
+            )
+        orders.update(long.turn_order)
+    # Not an empty check: a shuffled order is not the same order in every round.
+    assert (len(orders) > 1) == (order == "shuffled")
