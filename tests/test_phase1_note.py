@@ -127,3 +127,49 @@ def test_the_rule_is_the_directory_and_not_the_names_of_the_files(
     monkeypatch.setattr(module, "ROOT", tmp_path)
 
     assert module.run_config_paths() == sorted(tmp_path / name for name in kept)
+
+
+# --- files of a re-monitor of the first rounds (docs/specs/clean-baseline.md, section 3.1) --
+
+
+def test_the_phase_1_note_reads_the_same_batches_with_files_of_the_first_rounds_beside_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    module = script()
+    runs = tmp_path / "runs"
+    batch = plan_batch(make_config(rounds=3), 2, root=REPO, runs_dir=runs)
+    run_batch(batch)
+    monkeypatch.setattr(module, "ROOT", tmp_path)
+    monkeypatch.setattr(module, "RUNS", runs)
+    before = module.read_batches()
+
+    # Beside it: the first round and the first two, and a re-monitor of the
+    # first two whose every call died, which leaves an errors file.
+    config = MonitorConfig(name="done", monitor_model=block(), prompt="prompts/monitor/v1.md")
+    lost = MonitorConfig(name="dead", monitor_model=block(), prompt="prompts/monitor/v1.md")
+    written = []
+    for k in (1, 2):
+        done = plan_remonitor(config, batch.path, root=REPO, first_rounds=k)
+        assert run_remonitor(done).written == 2
+        written.append(done.path.name)
+    dead = plan_remonitor(lost, batch.path, root=REPO, first_rounds=2)
+    assert run_remonitor(dead, client=NoReply()).failed == 2
+    written += [dead.path.name, dead.errors_path.name]
+    names = sorted(path.name for path in runs.iterdir())
+    assert names == sorted([batch.path.name, *written])
+    assert all("-first" in name and is_remonitor_file(name) for name in written)
+
+    after = module.read_batches()
+
+    # The script lists `runs/` in this one place. It finds the same batch, with
+    # the same runs, the same summary and no dead run.
+    assert list(after) == list(before) == [batch.name]
+    assert after[batch.name].records == before[batch.name].records
+    assert after[batch.name].summary == before[batch.name].summary
+    assert after[batch.name].errors == before[batch.name].errors == []
+
+
+def test_the_files_of_the_first_rounds_are_named_like_files_of_a_re_monitor() -> None:
+    batch = "pilot-ps-luna56-private-clean-4bfdbcf2"
+    assert is_remonitor_file(f"{batch}.remonitor-luna56-reasoning-first2-a6b45057.jsonl")
+    assert is_remonitor_file(f"{batch}.remonitor-luna56-reasoning-first2-a6b45057.errors.jsonl")

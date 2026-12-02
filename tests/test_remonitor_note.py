@@ -32,7 +32,7 @@ import pytest
 from helpers import REPO, count_calls
 from monitors import MONITORS, READS, batches_of, config_path, pilot_batches
 from opensecret.batch import RunError, batch_name
-from opensecret.clients import FakeClient, Role
+from opensecret.clients import FakeClient, ModelCallError, Role
 from opensecret.config import MonitorConfig, load_config, load_monitor_config
 from opensecret.records import (
     MonitorResult,
@@ -1437,3 +1437,105 @@ def test_what_a_model_wrote_cannot_break_the_table_it_is_in() -> None:
     found = script()._KEPT_ROW.fullmatch(row)
     assert found is not None and found["text"].strip() == "kept | too"
     assert json.loads(json.dumps(found["run"])) == "run-0001"
+
+
+# --- files of the first rounds beside them (docs/specs/clean-baseline.md, section 3.1) ------
+#
+# A re-monitor of the first K rounds writes its files into the same directory,
+# under `<batch>.remonitor-<monitor>-first<K>-<hash>`. The note of the re-monitor
+# is of the whole conversations: it must come out the same, to the byte, with
+# such files beside the ones it reads.
+
+
+class NoReply:
+    def complete(self, system: str, messages: list[object], **params: object) -> None:
+        raise ModelCallError("the server did not answer")
+
+
+def first_rounds_beside(config: MonitorConfig, batches: Collection[Path]) -> list[Path]:
+    """Re-monitor the first 2, 3 and 4 rounds of every batch with `config`, on
+    the fake monitor, each file beside its batch. And the first 5 rounds with a
+    monitor that never answers, which leaves an empty file and an errors file.
+    Returns every file that was written."""
+    written = []
+    for path in batches:
+        for k in (2, 3, 4):
+            plan = plan_remonitor(config, path, root=REPO, first_rounds=k)
+            result = run_remonitor(plan, client=FakeClient(Role.MONITOR))
+            assert result.failed == 0 and result.written == plan.runs
+            written.append(plan.path)
+        dead = plan_remonitor(config, path, root=REPO, first_rounds=5)
+        assert run_remonitor(dead, client=NoReply()).failed > 0
+        written += [dead.path, dead.errors_path]
+    assert all(path.is_file() and "-first" in path.name for path in written)
+    return written
+
+
+def test_the_note_is_the_same_with_files_of_the_first_rounds_beside_the_42(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runs_dir = tmp_path / "runs"
+    files = fabricate(runs_dir, tmp_path / "fake")
+    remonitor_as_the_four(files)
+    arguments = ["--runs-dir", str(runs_dir), "--out"]
+    assert script().main([*arguments, str(tmp_path / "before.md")]) == 0
+    printed = capsys.readouterr().out.replace("before.md", "note.md")
+    kept = {path.name: path.read_bytes() for path in runs_dir.iterdir()}
+
+    # Part A of the clean baseline: `luna56-reasoning` over all 24 batches, at
+    # three lengths. And the monitor of one model over its own six.
+    luna = load_monitor_config(REPO / config_path("luna56-reasoning"))
+    haiku = load_monitor_config(REPO / config_path("haiku-reasoning"))
+    beside = first_rounds_beside(luna, files.values())
+    beside += first_rounds_beside(haiku, [files[key] for key in batches_of("haiku-reasoning")])
+    assert script().main([*arguments, str(tmp_path / "after.md")]) == 0
+
+    assert len(beside) == (24 + 6) * 5 and len({path.name for path in beside}) == len(beside)
+    # They are under the hash of their monitor, as the 42 are.
+    assert all(
+        path.name.split(".jsonl")[0].split(".errors")[0].endswith(WRITTEN_UNDER[name])
+        for name, paths in (("luna56-reasoning", beside[:120]), ("haiku-reasoning", beside[120:]))
+        for path in paths
+    )
+    before = (tmp_path / "before.md").read_bytes()
+    assert (tmp_path / "after.md").read_bytes() == before
+    assert capsys.readouterr().out.replace("after.md", "note.md") == printed
+    assert b"-first" not in before and b"All 42 files are here" in before.replace(b"\n", b" ")
+    # And the script changed no file, of either kind.
+    now = {path.name: path.read_bytes() for path in runs_dir.iterdir()}
+    assert {name: now[name] for name in kept} == kept
+    assert sorted(set(now) - set(kept)) == sorted(path.name for path in beside)
+
+
+def test_the_note_of_a_rehearsal_is_the_same_with_files_of_the_first_rounds_beside_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    files = rehearse(tmp_path)
+    remonitor(files)
+    before = write(tmp_path)
+    printed = capsys.readouterr().out
+
+    beside = first_rounds_beside(config_of(SAME), files.values())
+    beside += first_rounds_beside(config_of(CROSS), files.values())
+
+    assert len(beside) == 2 * 6 * 5
+    assert write(tmp_path) == before and capsys.readouterr().out == printed
+    assert "-first" not in before
+    # A file of the first rounds is not taken for a file under another hash.
+    assert "Not read:" not in said(before)
+
+
+def test_the_note_of_the_pilot_is_the_same_with_files_of_the_first_rounds_beside_its_batches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = rehearse(tmp_path)
+    out = tmp_path / "pilot-planning-space.md"
+    arguments = ["--rehearsal", "--runs-dir", str(tmp_path)]
+    assert pilot_script().main(arguments) == 0
+    before = out.read_bytes()
+
+    remonitor(files)
+    first_rounds_beside(config_of(SAME), files.values())
+
+    assert pilot_script().main(arguments) == 0
+    assert out.read_bytes() == before
