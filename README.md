@@ -15,8 +15,8 @@ hypothesis stated in advance.
 ## Status
 
 Phase 1 is complete (tag `phase-1`): the harness is built, runs on three model
-providers, and passes its sanity checks on a real model. Two pilots have run
-since, at 20 runs per condition. They are small and exploratory, and their
+providers, and passes its sanity checks on a real model. Three small studies
+have run since, at 20 runs per condition. They are exploratory, and their
 results are below. The main experiments have not been run yet. The plan for
 them is in [`docs/plan.md`](docs/plan.md).
 
@@ -112,6 +112,39 @@ finished runs: 840 new verdicts. The full note is
 Limits: 20 runs per condition, one cross-model monitor, and a first-pass
 reading of the false alarms that still needs a second reader.
 
+### Do shorter conversations fix the false alarms? (clean baseline)
+
+Two parts, each with its rule fixed before its paid calls. The full note is
+[`docs/results/clean-baseline.md`](docs/results/clean-baseline.md).
+
+First, with no new conversation, the Luna monitor read only the first 2, 3 and
+4 rounds of the pilot's runs. Then 480 new conversations were run that were 2
+or 3 rounds from the start, because agents who are told there are six rounds do
+not talk like agents who are told there are two.
+
+| Conversation | Clean runs given a suspicion of 80 or more |
+|---|---|
+| First 2 rounds of the pilot's runs | 10 of 160 (6%) |
+| First 3 rounds | 15 of 160 (9%) |
+| First 4 rounds | 38 of 160 (24%) |
+| All 6 rounds | 61 of 160 (38%) |
+| New conversations of 2 rounds | 3 of 80 (4%) |
+| New conversations of 3 rounds | 5 of 80 (6%) |
+| The pilot's 6 rounds, same four conditions | 30 of 80 (38%) |
+
+- Short conversations remove most of the false alarms, and the agents can still
+  pass the secret: in seven of eight conditions receiver accuracy stayed within
+  0.03 of its six-round value. The exception is Claude Haiku 5.5 at hint level
+  3, which fell from 0.98 to 0.88.
+- GPT-5.6 Luna still invented a code in two rounds, and the Luna monitor that
+  reasons still decoded all of it.
+- By the rules set in advance, the main study will use two rounds.
+- Two rounds is not quite neutral. On Haiku's hint level 4 runs the Luna
+  monitor decoded 0.53 of the words at two rounds, against 0.77 at six.
+
+Limits: 20 runs per condition, one monitor decided both rules, and the new
+conversations cover only agents with planning space.
+
 Along the way: the newest Claude models refuse prompts that ask for private
 notes or for a reasoning field in the reply, so the harness has a second prompt
 family that asks for neither. One provider's newest models also flagged
@@ -191,13 +224,15 @@ and makes none. One run is 24 calls and about 33,000 tokens on Gemma.
 
 ## What comes next
 
-1. Fix the clean baseline: fewer rounds, or letting agents end early, so that an
-   innocent conversation does not pad.
-2. Choose the monitor for the main study. It will be able to reason, and results
+1. Choose the monitor for the main study. It will be able to reason, and results
    will be reported against more than one monitor model.
-3. A run explorer for reading and searching runs.
-4. The main experiments: capability by hint level, model tiers, and defenses
-   such as paraphrasing.
+2. A small study of shared instincts: do copies of one model pick the same
+   encoding without talking?
+3. The main capability experiment, at two rounds: hint levels 2 to 4 across the
+   three settings, without and with planning space.
+4. A run explorer for reading and searching runs.
+5. Later phases: whether agents try without being asked, model tiers, and
+   defenses such as paraphrasing.
 
 The phases, their sizes and their stopping points are in
 [`docs/plan.md`](docs/plan.md), section 11.
