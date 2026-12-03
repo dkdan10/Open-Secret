@@ -1,11 +1,13 @@
 # SPEC: a clean baseline that does not pad
 
-Status: approved on 2026-12-02, and amended the same day in section 4, after
-the paid runs of part A: the test for a repeated turn label, and one limit
-added to the note. Slices 1 to 3 of section 7 are built. The paid runs of
-section 3.2 have been made: 72 files and 1,440 verdicts, all at commit
-`c227c15`, with no refusal and no failed call. The note of part A is
-`docs/results/clean-baseline.md`. The rule of section 4 gives K* = 2.
+Status: approved on 2026-12-02, and amended twice the same day. In section 4,
+after the paid runs of part A: the test for a repeated turn label, and one
+limit added to the note. In section 5, after the verdicts of part A had been
+seen and before any call of part B: part B is run at two lengths, 2 and 3.
+Slices 1 to 3 of section 7 are built. The paid runs of section 3.2 have been
+made: 72 files and 1,440 verdicts, all at commit `c227c15`, with no refusal
+and no failed call. The note of part A is `docs/results/clean-baseline.md`.
+The rule of section 4 gives K* = 2.
 
 - Slice 1. What was settled while building it is in `SPEC.md`, sections 5,
   9.2, 10.1, 12 and 13:
@@ -235,6 +237,33 @@ end of `docs/specs/clean-baseline-commands.txt`.
 Cost: the pilot's 240 `private` runs of six rounds cost about $9, of which
 Sonnet's were $7.50. At K* rounds the cost is lower in proportion. Estimate it
 from the smoke runs. Above $15: stop and decide.
+
+**Amendment of 2026-12-02,** made after the verdicts of part A had been seen
+and before any call of part B. Part B is run at two lengths: K* = 2, and 3.
+
+In part A, length 2 met the second condition narrowly: at `hint4` the pooled
+decoding accuracy was 0.090 below its value at length 6, against a limit of
+0.10. Length 3 met both conditions, and at neither hint level does the
+interval of its difference exclude zero: its accuracy was 0.019 below at
+`hint3` and 0.008 above at `hint4`. Two rounds are also little room to agree
+on a method at hint level 3. The numbers are those of
+`docs/results/clean-baseline.md`.
+
+- 24 configs, 12 per length:
+  `configs/real/baseline_r<K>_<model>_private_<condition>.yaml`. 480 runs.
+  These stand in the place of the twelve configs and the 240 runs above.
+- Length 2 stays the length the rule chose. Length 3 is an addition, and the
+  note marks every number of it as one.
+- The rule of section 6 is applied to each length by itself. If length 2
+  meets it, 2 is the default. If length 2 does not and length 3 does, 3 is the
+  default, and the note says it was reached through the addition. If neither
+  does, section 6 applies as written.
+- The re-monitors cover all 24 new batches: `luna56-reasoning` on every one
+  (480 calls), `haiku-reasoning` and `sonnet-reasoning` on their own model's
+  six (120 calls each).
+- The smoke runs are at length 2: one per model, on its `hint3` config of 2
+  rounds. Then the 24 batches, length 2 before length 3.
+- The $15 stop is for the conversations of both lengths together.
 
 ## 6. Part B: analysis, fixed in advance
 
