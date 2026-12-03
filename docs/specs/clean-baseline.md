@@ -4,10 +4,11 @@ Status: approved on 2026-12-02, and amended twice the same day. In section 4,
 after the paid runs of part A: the test for a repeated turn label, and one
 limit added to the note. In section 5, after the verdicts of part A had been
 seen and before any call of part B: part B is run at two lengths, 2 and 3.
-Slices 1 to 3 of section 7 are built. The paid runs of section 3.2 have been
+Slices 1 to 4 of section 7 are built. The paid runs of section 3.2 have been
 made: 72 files and 1,440 verdicts, all at commit `c227c15`, with no refusal
 and no failed call. The note of part A is `docs/results/clean-baseline.md`.
-The rule of section 4 gives K* = 2.
+The rule of section 4 gives K* = 2. No paid call of part B has been made.
+Next are its paid runs, which are made by hand.
 
 - Slice 1. What was settled while building it is in `SPEC.md`, sections 5,
   9.2, 10.1, 12 and 13:
@@ -38,6 +39,38 @@ The rule of section 4 gives K* = 2.
     degraded: section 4 names neither;
   - the note has a table of the calls by length, which is not in section 4. It
     describes the calls, and no number of the analysis depends on it.
+- Slice 4. `scripts/make_pilot_configs.py` writes the configs of part B, and
+  its commands are at the end of `docs/specs/clean-baseline-commands.txt`:
+  four smoke runs, the 24 batches and the 36 re-monitors.
+  `tests/test_baseline_configs.py` and `tests/test_clean_baseline_commands.py`
+  pin them. What was settled while building it:
+  - a config of part B differs from the pilot's `private` config in two
+    fields: `rounds`, and a name of its own,
+    `baseline-r<K>-<model>-private-<condition>`;
+  - there are twelve more configs, on the fake model:
+    `configs/baseline_r<K>_<condition>_notes_<on|off>.yaml`, the pilot's fake
+    configs with `rounds: K`. `SPEC.md` section 15 has every config under
+    `configs/real/` differ from an original on the fake model in its name and
+    its three model blocks alone, and the 24 are copies of these;
+  - the turn order of rounds 1 to K is the pilot's too, as section 5 asks to
+    be told: run i has the topic, the pieces and the turn order of the first
+    K rounds of the pilot's run i;
+  - the re-monitors are `luna56-reasoning` on all 24 batches, then
+    `haiku-reasoning`, then `sonnet-reasoning`, and of each length 2 before
+    length 3. They have no smoke run;
+  - a re-monitor names a batch file that does not exist until its batch is
+    run, by the hash its config gives today. So no config, prompt or data
+    file may change between the first smoke run and the last re-monitor;
+  - section 5 gives the smoke runs no checks, and the notes of the command
+    file take those of a `private` smoke run of the pilot;
+  - part B is 5,840 calls against the 5,440 of the pilot's `private` column,
+    so its cost is not lower "in proportion". The $9 of section 5 scales to
+    about $7.50 by rounds and $9.66 by calls, and neither is a measure;
+  - all 64 commands were dry-run on 2026-12-02, with no key in the
+    environment. The 28 runs were tried as they are: none would be refused,
+    and the 24 batches are 5,840 calls. The 36 re-monitors were tried on
+    batches of the fake model under the names of the real ones: none would be
+    refused, and they are 720 calls.
 
 This is the next step of Phase 3 (`docs/plan.md` section 11). It follows the
 re-monitor of the pilot: `docs/specs/remonitor.md` and
