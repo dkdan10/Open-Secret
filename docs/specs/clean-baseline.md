@@ -326,6 +326,17 @@ one monitor decides both rules, the first part reads conversations that were
 planned as six rounds, and the thresholds (half, 0.10, 80) are planning
 thresholds chosen before the data.
 
+**Amendment of 2026-12-03,** made after the paid runs of part B, when slice 5
+was approved. It changes no number that this section asks for, and not the
+rule. Two changes to the limits of the second part of the note:
+
+- **A fourth threshold in the limit on thresholds:** at most two of the eight
+  cells. It is a threshold of this rule, and was chosen before the data as
+  half, 0.10 and 80 were.
+- **One limit added to the note,** after the runs had been seen, and marked in
+  the note as added then. Each conversation was made once per length. So the
+  note cannot say how much two conversations of one draw differ.
+
 ## 7. Build order
 
 Small commits, tests passing before each. Nothing is run against a paid API by
