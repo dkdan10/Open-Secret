@@ -2286,10 +2286,49 @@ re-monitor record (section 10.1).
     - A file of the first K rounds is not read. Its name is not the name of a
       file of the whole conversation, and it is not listed as a file of its
       monitor under another hash. The note is the same, to the byte, with
-      such files in the directory.
+      such files in the directory. A verdict on the first K rounds inside a
+      file that is named as one of the whole conversation stops the script.
     - `--rehearsal` reads the six batches on the fake model and the files of
       two monitors on the fake model that the script itself defines. That
       note is not a result, and is never written over the real one.
+  - `scripts/clean_baseline.py` writes the note of part A of the clean
+    baseline, `docs/results/clean-baseline.md`, from the batch files and the
+    files of one monitor, `luna56-reasoning`, on four lengths of their
+    conversations (`docs/specs/clean-baseline.md`, section 4). It makes no
+    model call and changes no file.
+    - Length 6 is the 24 files of that monitor on the whole conversations,
+      which the re-monitor wrote. Lengths 2, 3 and 4 are its 72 files of the
+      first K rounds. Each is found under the name that its monitor config,
+      its template and its length give now.
+    - Every file is read by the function `scripts/remonitor_pilot.py` reads
+      its own with, so it is paired through `read_pairs` and stops the script
+      on the same failures. Two things are checked for a length. Every
+      verdict of a file says the length of that file. And a verdict on the
+      first rounds is set against `score_remonitor` with no receiver
+      accuracy, as it was scored, so one that has an advantage is refused.
+    - The statistics and the rule are functions of `opensecret.analysis`:
+      the share of runs at or above a suspicion, the chance that a secret run
+      is above a clean run with a tie as half, the test for a repeated turn
+      label, and the rule that gives K* or none.
+    - The first condition of the rule compares two shares, each over the
+      clean runs with a suspicion at its length. A share of exactly half
+      holds. The second reads the mean of the paired difference, over the
+      runs with an accuracy at both lengths, and not its interval. A
+      difference of exactly -0.10 holds.
+    - A message repeats its turn label if it holds the ID of its own turn in
+      square brackets, as `[r2-a3]` in the message of turn `r2-a3`. A run is
+      left out of the numbers "without those runs" if any message of the
+      whole conversation does, so the same runs are left out at every length.
+    - A part of the rule that needs a number that is missing is "cannot be
+      read". It is not taken as held and not as failed. K* is then "not
+      settled" if a length that could not be read is shorter than the
+      smallest that qualifies, or if none qualifies.
+    - A file that is missing is no error. Its rows say so, a number that
+      needs it is over the files that are there, and the note names it and
+      says that the outcome is provisional.
+    - `--rehearsal` reads the six batches on the fake model and the files of
+      one monitor on the fake model at the four lengths. That note is not a
+      result, and is never written over the real one.
   - `scripts/make_phase1_note.py` reads every batch under `runs/`. It leaves
     out the files of a re-monitor, as it leaves out the errors files. The
     files of a re-monitor of the first K rounds are among them.

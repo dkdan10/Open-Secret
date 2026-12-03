@@ -78,7 +78,14 @@ from opensecret.batch import RunError
 from opensecret.config import ModelBlock, MonitorConfig, load_monitor_config
 from opensecret.prompts import Template, load_template
 from opensecret.records import CallRecord
-from opensecret.remonitor import REMONITOR_MARK, Pair, read_pairs, read_verdicts, remonitor_hash
+from opensecret.remonitor import (
+    Pair,
+    output_name,
+    read_pairs,
+    read_verdicts,
+    remonitor_hash,
+    shown,
+)
 from opensecret.scoring import score_remonitor
 
 
@@ -319,6 +326,9 @@ class Verdicts:
     unfinished: bool = False  # the file ends in a line that is not a whole record
     dead: list[RunError] = field(default_factory=list)  # runs whose call got no reply
     strays: list[str] = field(default_factory=list)  # files of this monitor under another hash
+    # How much of each conversation the monitor was shown: its first K rounds, or
+    # None for all of it, as in every file of this note.
+    first_rounds: int | None = None
 
     @property
     def label(self) -> str:
@@ -360,16 +370,21 @@ class Verdicts:
 Reading = Original | Verdicts
 
 
-def read_file(cell: Cell, monitor: Monitor, kind: Kind, runs: Path) -> Verdicts:
+def read_file(
+    cell: Cell, monitor: Monitor, kind: Kind, runs: Path, first_rounds: int | None = None
+) -> Verdicts:
     """The verdicts of one monitor on one cell, each paired with the record it
-    was given on. Stops the script if they cannot be paired."""
-    found = Verdicts(
-        monitor, cell, kind, f"{cell.name}{REMONITOR_MARK}{monitor.name}-{monitor.hash}"
-    )
+    was given on. Stops the script if they cannot be paired.
+
+    `first_rounds` K reads the file of the monitor's verdicts on the first K
+    rounds of the cell's runs instead (docs/specs/clean-baseline.md, section
+    3.1), with the same checks. No file of this note is one:
+    scripts/clean_baseline.py reads them, through this function."""
+    name = output_name(cell.name, monitor.config, monitor.template, first_rounds)
+    found = Verdicts(monitor, cell, kind, name, first_rounds=first_rounds)
     file = runs / f"{found.name}.jsonl"
-    other = re.compile(
-        re.escape(f"{cell.name}{REMONITOR_MARK}{monitor.name}-") + r"[0-9a-f]{8}\.jsonl"
-    )
+    # A file of the same monitor on the same length, under another hash.
+    other = re.compile(re.escape(name.removesuffix(monitor.hash)) + r"[0-9a-f]{8}\.jsonl")
     if runs.is_dir():
         found.strays = sorted(
             path.name
@@ -391,6 +406,11 @@ def read_file(cell: Cell, monitor: Monitor, kind: Kind, runs: Path) -> Verdicts:
         verdict, run = pair.verdict, pair.source.run_id
         require(verdict.source_batch == cell.name, f"{run} in {file} is of another batch")
         require(
+            verdict.first_rounds == first_rounds,
+            f"the verdict on {run} in {file} was given on {shown(verdict.first_rounds)}, and "
+            f"a file of that name holds verdicts on {shown(first_rounds)}",
+        )
+        require(
             verdict.monitor_config == monitor.config,
             f"the monitor config in the verdict on {run} in {file} is not {monitor.source} as "
             "it is now",
@@ -407,9 +427,10 @@ def read_file(cell: Cell, monitor: Monitor, kind: Kind, runs: Path) -> Verdicts:
             "the pilot's batch was read with",
         )
         # A check, and not a second scoring: the note uses the scores of the record.
-        scored = score_remonitor(
-            pair.source.secret, pair.source.scores.receiver_accuracy, verdict.monitor
-        )
+        # A verdict on the first rounds was scored with no receiver accuracy, so
+        # that it has no advantage (`opensecret.remonitor._scored_against`).
+        receiver = None if first_rounds is not None else pair.source.scores.receiver_accuracy
+        scored = score_remonitor(pair.source.secret, receiver, verdict.monitor)
         require(
             scored == (verdict.scores.monitor_decoding_accuracy, verdict.scores.decoding_advantage),
             f"the scores of the verdict on {run} in {file} are not the ones its guesses give "
