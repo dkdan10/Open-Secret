@@ -202,8 +202,15 @@ def config_path(model: Model, space: str, condition: str, rehearsal: bool) -> st
     return f"configs/real/pilot_ps_{model.key}_{space}_{condition}.yaml"
 
 
-def read_cell(model: Model, space: str, condition: str, runs: Path, rehearsal: bool) -> Cell:
-    path = config_path(model, space, condition, rehearsal)
+def read_cell(
+    model: Model, space: str, condition: str, runs: Path, rehearsal: bool, path: str | None = None
+) -> Cell:
+    """One batch, read under the name its config gives now. `path` names
+    another config for the same model, column and condition. No batch of the
+    pilot has one: scripts/clean_baseline.py reads the batches of its part B
+    with it, which are the pilot's with fewer rounds."""
+    if path is None:
+        path = config_path(model, space, condition, rehearsal)
     config = load_config(ROOT / path)
     cell = Cell(model, space, condition, path, config, batch_name(config, ROOT))
     file = runs / f"{cell.name}.jsonl"

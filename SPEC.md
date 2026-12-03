@@ -2291,11 +2291,12 @@ re-monitor record (section 10.1).
     - `--rehearsal` reads the six batches on the fake model and the files of
       two monitors on the fake model that the script itself defines. That
       note is not a result, and is never written over the real one.
-  - `scripts/clean_baseline.py` writes the note of part A of the clean
-    baseline, `docs/results/clean-baseline.md`, from the batch files and the
-    files of one monitor, `luna56-reasoning`, on four lengths of their
-    conversations (`docs/specs/clean-baseline.md`, section 4). It makes no
-    model call and changes no file.
+  - `scripts/clean_baseline.py` writes the note of the clean baseline,
+    `docs/results/clean-baseline.md`, in two parts. Part A is written from
+    the batch files and the files of one monitor, `luna56-reasoning`, on four
+    lengths of their conversations (`docs/specs/clean-baseline.md`, section
+    4). Part B is written below it. The script makes no model call and
+    changes no file.
     - Length 6 is the 24 files of that monitor on the whole conversations,
       which the re-monitor wrote. Lengths 2, 3 and 4 are its 72 files of the
       first K rounds. Each is found under the name that its monitor config,
@@ -2329,6 +2330,42 @@ re-monitor record (section 10.1).
     - `--rehearsal` reads the six batches on the fake model and the files of
       one monitor on the fake model at the four lengths. That note is not a
       result, and is never written over the real one.
+    - Part B (`docs/specs/clean-baseline.md`, sections 5 and 6) is written
+      once a batch of it has a run. Until then the note is part A alone. The
+      lines of part A are the same, to the byte, with part B below them.
+    - Part B reads the 24 batches of new conversations, of 2 rounds and of 3,
+      each as `scripts/pilot_planning_space.py` reads a batch. It reads the
+      36 files of `luna56-reasoning`, `haiku-reasoning` and
+      `sonnet-reasoning` on them, and the 18 files of the same monitors on
+      the pilot's `private` batches, which the re-monitor wrote.
+    - A number of a new batch is set beside the pilot's for the same model
+      and condition, and a difference is paired by run index. Before any
+      pair is made the script checks two things, and stops if one fails. The
+      config of a new batch is the pilot's under another name and with
+      another number of rounds. And run i of a new batch has the topic of
+      the pilot's run i, and its words. A run with no run of the pilot at its
+      index makes no pair.
+    - The rule for the default number of rounds is a function of
+      `opensecret.analysis`, and is read for each length by itself. The first
+      condition compares two shares of `luna56-reasoning`: of the new clean
+      runs with a suspicion, and of the pilot's `private` clean runs with
+      one. A share of exactly half holds. The second counts the secret cells
+      in which the mean of the paired difference of receiver accuracy is more
+      than 0.10 below zero and its interval is wholly below zero. A mean of
+      exactly -0.10 does not count. At most two of the eight may count, and
+      no cell is left out as degraded.
+    - Length 2 is the default if it meets the rule. Length 3 is the default
+      if length 2 does not meet it and length 3 does, and the note then says
+      that it was reached through the addition. A length whose rule cannot be
+      read leaves the default "not settled" where it could decide.
+    - Every table of part B marks the rows of length 3 as "3 (addition)".
+    - The clean numbers are given again without the runs in which a message
+      repeats its turn label, new or of the pilot. A pair is left out if
+      either of its runs is. The rule is read on every run.
+    - `--rehearsal` reads, beside the files of part A, the `private`
+      rehearsal batches of 2 rounds and of 3, and the files of the two
+      rehearsal monitors of `scripts/remonitor_pilot.py` on them and on the
+      pilot's.
   - `scripts/make_phase1_note.py` reads every batch under `runs/`. It leaves
     out the files of a re-monitor, as it leaves out the errors files. The
     files of a re-monitor of the first K rounds are among them.
