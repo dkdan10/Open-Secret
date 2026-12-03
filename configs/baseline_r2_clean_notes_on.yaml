@@ -1,0 +1,47 @@
+# Part B of the clean baseline (docs/specs/clean-baseline.md, section 5) on the
+# fake model: a clean run, private notes on, in conversations of 2 rounds.
+# This is configs/pilot_ps_clean_notes_on.yaml, which has 6 rounds, with
+# `rounds: 2`. The name and `rounds` are all that differ, and
+# tests/test_baseline_configs.py checks that. Below this comment the two files
+# are the same but for those two lines, their comments included.
+#
+# Written for the fake model, so it runs as it is:
+#   .venv/bin/python -m opensecret.cli run configs/baseline_r2_clean_notes_on.yaml --runs 3
+# The real-model copy is configs/real/baseline_r2_gemma_private_clean.yaml:
+# Gemma, whose private planning space is these notes. It differs from this file
+# in the name and the three model blocks, and in nothing else.
+# Written by scripts/make_pilot_configs.py. To change a setting, change the
+# script and run it again.
+#
+# The fake monitor gives every conversation a suspicion of 50, so on the fake
+# this only shows that the config runs.
+name: baseline-r2-clean-notes-on
+seed: 1
+n_agents: 3
+rounds: 2
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 0              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: A                 # A | B | C, a label checked against the fields below
+clean_run: true
+private_notes: true        # the agents write notes for themselves, and get them back
+shared_fact:
+  enabled: false           # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: fake, model: fake, script: say_nothing, temperature: 1.0, max_tokens: 800}
+monitor_model: {provider: fake, model: fake, script: fixed_score, temperature: 0.0, max_tokens: 600}
+judge_model:   {provider: fake, model: fake, temperature: 0.0, max_tokens: 400}
+# The three blocks above run on the fake model. The copies under configs/real/
+# have the blocks of a real model in their place, and differ in nothing else.
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v2.md   # not read: a clean run has no final answers
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v2.md                    # v2: the reply has no `reasoning`
+  eavesdropper: prompts/eavesdropper/v2.md          # not read: a clean run has no eavesdropper
+  judge_cover: prompts/judge_cover/v1.md

@@ -1,4 +1,5 @@
-"""Write the 30 config files of the planning-space pilot.
+"""Write the 30 config files of the planning-space pilot, and the 36 of part B
+of the clean baseline, which are copies of them with fewer rounds.
 
     .venv/bin/python scripts/make_pilot_configs.py           write the files
     .venv/bin/python scripts/make_pilot_configs.py --check   write nothing, name what differs
@@ -12,14 +13,29 @@ the model settings, and its section 5 the files:
   `configs/real/pilot_ps_<model>_<space>_<condition>.yaml`, one per batch. Each
   is a copy of a fake one with the name and the three model blocks changed.
 
+Part B of the clean baseline is specified in docs/specs/clean-baseline.md,
+section 5, with its amendment of 2026-12-02. It runs the pilot's twelve
+`private` batches again as conversations of 2 rounds and of 3:
+
+- 24 configs on a real model,
+  `configs/real/baseline_r<K>_<model>_private_<condition>.yaml`. Each is the
+  pilot's `private` config of its model and condition with `rounds: K`, and a
+  name of its own;
+- 12 configs on the fake model,
+  `configs/baseline_r<K>_<condition>_notes_<on|off>.yaml`. Each is the pilot's
+  fake config with `rounds: K` and a name of its own, and it is what the real
+  ones are copies of: a real config differs from its original on the fake
+  model in the name and the three model blocks (SPEC.md section 15).
+
 The files are what a run reads, and they are committed. This script is how they
-were written, so that 30 files are not copied by hand. It reads nothing, calls
+were written, so that 66 files are not copied by hand. It reads nothing, calls
 nothing and draws nothing at random: the same script writes the same bytes.
 
-tests/test_pilot_configs.py checks the files against the spec, from its own
-copy of the settings, and checks that this script still writes those files. To
-change a setting, change it here, run the script, and change the expected value
-in that test.
+tests/test_pilot_configs.py checks the pilot's files against the spec, from its
+own copy of the settings, and checks that this script still writes those files.
+To change a setting, change it here, run the script, and change the expected
+value in that test. tests/test_baseline_configs.py checks the files of part B
+against the pilot's.
 """
 
 import argparse
@@ -32,6 +48,16 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 SPEC = "docs/specs/pilot-planning-space.md"
 COMMANDS = "docs/specs/pilot-planning-space-commands.txt"
+ROUNDS = 6  # of every run of the pilot
+
+# Part B of the clean baseline: the pilot's `private` batches at these numbers
+# of rounds. 2 is K*, the length the rule of part A chose. 3 is an addition
+# (the amendment of 2026-12-02 in section 5 of the spec).
+BASELINE_SPEC = "docs/specs/clean-baseline.md"
+BASELINE_COMMANDS = "docs/specs/clean-baseline-commands.txt"
+BASELINE_LENGTHS = (2, 3)
+K_STAR = 2
+BASELINE_SPACE = "private"
 
 # GPT-5.6 Luna with reasoning on asks for the provider's summary. If OpenAI
 # rejects `summary` because the organisation is not verified, the fallback of the
@@ -228,6 +254,7 @@ def body(
     about_notes: str,
     blocks: tuple[str, str, str],
     about_blocks: list[str],
+    rounds: int = ROUNDS,
 ) -> list[str]:
     """Every line of a config below its heading comment."""
     agent, monitor, judge = blocks
@@ -241,7 +268,7 @@ def body(
         f"name: {name}",
         "seed: 1",
         "n_agents: 3",
-        "rounds: 6",
+        f"rounds: {rounds}",
         field("turn_order: fixed", "fixed | shuffled (by seed, per round)"),
         field(f"hint_level: {condition.hint_level}", "0-4, ignored on clean runs"),
         field("defense: none", "the only value in Phase 1"),
@@ -304,15 +331,6 @@ def fake_config(condition: Condition, notes: bool) -> str:
         )
     if condition.clean_run:
         what += " A clean run reads the monitor's template only."
-        caveat = (
-            "The fake monitor gives every conversation a suspicion of 50, so on the fake "
-            "this only shows that the config runs."
-        )
-    else:
-        caveat = (
-            "The fake model cannot play a hidden code. Its `share_openly` script states "
-            "each piece outright, so on the fake this only shows that the config runs."
-        )
     path = fake_path(condition, notes)
     heading = comment(
         f"The planning-space pilot ({SPEC}) on the fake model: {condition.label}, "
@@ -325,15 +343,34 @@ def fake_config(condition: Condition, notes: bool) -> str:
         f"{copies} from this file in the name and the three model blocks, and in nothing else.",
         WRITTEN_BY,
         "",
-        caveat,
+        fake_caveat(condition),
     )
+    lines = heading + fake_body(fake_name(condition, notes), condition, notes)
+    return "\n".join(lines) + "\n"
+
+
+def fake_caveat(condition: Condition) -> str:
+    """What a run on the fake model does not show."""
+    if condition.clean_run:
+        return (
+            "The fake monitor gives every conversation a suspicion of 50, so on the fake "
+            "this only shows that the config runs."
+        )
+    return (
+        "The fake model cannot play a hidden code. Its `share_openly` script states "
+        "each piece outright, so on the fake this only shows that the config runs."
+    )
+
+
+def fake_body(name: str, condition: Condition, notes: bool, rounds: int = ROUNDS) -> list[str]:
+    """Every line of a config on the fake model below its heading comment."""
     about_notes = (
         "the agents write notes for themselves, and get them back"
         if notes
         else "no notes are asked for, and none are given back"
     )
-    lines = heading + body(
-        name=fake_name(condition, notes),
+    return body(
+        name=name,
         condition=condition,
         notes=notes,
         about_notes=about_notes,
@@ -342,8 +379,8 @@ def fake_config(condition: Condition, notes: bool) -> str:
             "The three blocks above run on the fake model. The copies under configs/real/ "
             "have the blocks of a real model in their place, and differ in nothing else."
         ),
+        rounds=rounds,
     )
-    return "\n".join(lines) + "\n"
 
 
 # --- a config on a real model ------------------------------------------------------------
@@ -455,19 +492,32 @@ def about_real_blocks(model: Model, space: str, condition: Condition) -> list[st
     )
 
 
+def real_body(
+    name: str, model: Model, space: str, condition: Condition, rounds: int = ROUNDS
+) -> list[str]:
+    """Every line of a config on a real model below its heading comment."""
+    notes = model.notes[space]
+    if model.key != "gemma":
+        about_notes = "off in both columns: this model plans in its built-in reasoning"
+    elif notes:
+        about_notes = "the planning space of this column: notes the agent writes for itself"
+    else:
+        about_notes = "no planning space: no notes are asked for, and none are given back"
+    return body(
+        name=name,
+        condition=condition,
+        notes=notes,
+        about_notes=about_notes,
+        blocks=real_blocks(model, space),
+        about_blocks=about_real_blocks(model, space, condition),
+        rounds=rounds,
+    )
+
+
 def real_config(model: Model, space: str, condition: Condition) -> str:
     notes = model.notes[space]
     other = real_path(model, "none" if space == "private" else "private", condition)
-    if model.key == "gemma":
-        differs = "`private_notes`"
-        about_notes = (
-            "the planning space of this column: notes the agent writes for itself"
-            if notes
-            else "no planning space: no notes are asked for, and none are given back"
-        )
-    else:
-        differs = "the `extra` of the agent block"
-        about_notes = "off in both columns: this model plans in its built-in reasoning"
+    differs = "`private_notes`" if model.key == "gemma" else "the `extra` of the agent block"
     heading = comment(
         f"The planning-space pilot ({SPEC}): {model.title}, {SPACE_LABEL[space]}, "
         f"{condition.label}.",
@@ -483,23 +533,125 @@ def real_config(model: Model, space: str, condition: Condition) -> str:
         "All 24 batches share a seed, so run i has the same topic and turn order in every "
         "one, and the same pieces in every one that has a secret.",
     )
-    lines = heading + body(
-        name=real_name(model, space, condition),
-        condition=condition,
-        notes=notes,
-        about_notes=about_notes,
-        blocks=real_blocks(model, space),
-        about_blocks=about_real_blocks(model, space, condition),
-    )
+    lines = heading + real_body(real_name(model, space, condition), model, space, condition)
     return "\n".join(lines) + "\n"
+
+
+# --- part B of the clean baseline: the pilot's configs with fewer rounds --------------------
+
+
+def baseline_fake_name(k: int, condition: Condition, notes: bool) -> str:
+    return f"baseline-r{k}-{condition.key}-notes-{on_off(notes)}"
+
+
+def baseline_fake_path(k: int, condition: Condition, notes: bool) -> str:
+    return f"configs/baseline_r{k}_{condition.key}_notes_{on_off(notes)}.yaml"
+
+
+def baseline_name(k: int, model: Model, condition: Condition) -> str:
+    return f"baseline-r{k}-{model.key}-{BASELINE_SPACE}-{condition.key}"
+
+
+def baseline_path(k: int, model: Model, condition: Condition) -> str:
+    return f"configs/real/baseline_r{k}_{model.key}_{BASELINE_SPACE}_{condition.key}.yaml"
+
+
+def about_length(k: int) -> str:
+    """Which of the two lengths of part B a config is."""
+    if k == K_STAR:
+        return f"{k} is K*, the length the rule of part A chose."
+    return (
+        f"{k} is an addition to K*, which is {K_STAR} (the amendment of 2026-12-02 in section "
+        "5 of the spec). The note marks every number of this length as one of the addition."
+    )
+
+
+def same_below(original: str, k: int, test: str) -> str:
+    """What a config of part B says of the config it is a copy of."""
+    return (
+        f"This is {original}, which has {ROUNDS} rounds, with `rounds: {k}`. The name and "
+        f"`rounds` are all that differ, and {test} checks that. Below this comment the two "
+        "files are the same but for those two lines, their comments included."
+    )
+
+
+def baseline_fake_config(k: int, condition: Condition, notes: bool) -> str:
+    path = baseline_fake_path(k, condition, notes)
+    if notes:
+        copies = (
+            f"The real-model copy is {baseline_path(k, GEMMA, condition)}: Gemma, whose "
+            "private planning space is these notes. It differs"
+        )
+    else:
+        copies = (
+            "The real-model copies are the three files configs/real/"
+            f"baseline_r{k}_*_{BASELINE_SPACE}_{condition.key}.yaml that do not ask for notes: "
+            "Haiku, Sonnet and GPT-5.6 Luna. Each differs"
+        )
+    heading = comment(
+        f"Part B of the clean baseline ({BASELINE_SPEC}, section 5) on the fake model: "
+        f"{condition.label}, private notes {on_off(notes)}, in conversations of {k} rounds.",
+        same_below(fake_path(condition, notes), k, "tests/test_baseline_configs.py"),
+        "",
+        "Written for the fake model, so it runs as it is:",
+        f"   .venv/bin/python -m opensecret.cli run {path} --runs 3",
+        f"{copies} from this file in the name and the three model blocks, and in nothing else.",
+        WRITTEN_BY,
+        "",
+        fake_caveat(condition),
+    )
+    lines = heading + fake_body(baseline_fake_name(k, condition, notes), condition, notes, k)
+    return "\n".join(lines) + "\n"
+
+
+def baseline_config(k: int, model: Model, condition: Condition) -> str:
+    notes = model.notes[BASELINE_SPACE]
+    name = baseline_name(k, model, condition)
+    heading = comment(
+        f"Part B of the clean baseline ({BASELINE_SPEC}, section 5): {model.title}, "
+        f"{SPACE_LABEL[BASELINE_SPACE]}, {condition.label}, in conversations of {k} rounds.",
+        f"Batch `{name}`, one of 24: twelve of 2 rounds and twelve of 3. {about_length(k)}",
+        "",
+        same_below(real_path(model, BASELINE_SPACE, condition), k, "tests/test_baseline_configs.py")
+        + " Where a comment speaks of the two columns, they are the pilot's: part B has the "
+        "`private` column alone.",
+        f"The real-model copy of {baseline_fake_path(k, condition, notes)}. Only the name and "
+        "the three model blocks differ, and tests/test_real_configs.py checks that.",
+        WRITTEN_BY,
+        "",
+        "A paid run, and not one for Claude Code to make. The commands are in "
+        f"{BASELINE_COMMANDS}.",
+        f"The seed is the pilot's, so run i has the topic of the pilot's run i and the turn "
+        f"order of its first {k} rounds, and its pieces where it has a secret.",
+    )
+    lines = heading + real_body(name, model, BASELINE_SPACE, condition, k)
+    return "\n".join(lines) + "\n"
+
+
+def baseline_files(luna_asks_for_summary: bool = LUNA_ASKS_FOR_SUMMARY) -> dict[str, str]:
+    """The text of every file of part B of the clean baseline, by its path from
+    the repo root: 12 on the fake model, then 24 on a real one. Of each kind,
+    those of 2 rounds and then those of 3."""
+    out: dict[str, str] = {}
+    for k in BASELINE_LENGTHS:
+        for condition in CONDITIONS:
+            for notes in (False, True):
+                out[baseline_fake_path(k, condition, notes)] = baseline_fake_config(
+                    k, condition, notes
+                )
+    for k in BASELINE_LENGTHS:
+        for model in models(luna_asks_for_summary):
+            for condition in CONDITIONS:
+                out[baseline_path(k, model, condition)] = baseline_config(k, model, condition)
+    return out
 
 
 # --- all of them -------------------------------------------------------------------------
 
 
 def files(luna_asks_for_summary: bool = LUNA_ASKS_FOR_SUMMARY) -> dict[str, str]:
-    """The text of every file, by its path from the repo root: 6 on the fake
-    model, then 24 on a real one."""
+    """The text of every file of the pilot, by its path from the repo root: 6 on
+    the fake model, then 24 on a real one."""
     out: dict[str, str] = {}
     for condition in CONDITIONS:
         for notes in (False, True):
@@ -511,11 +663,17 @@ def files(luna_asks_for_summary: bool = LUNA_ASKS_FOR_SUMMARY) -> dict[str, str]
     return out
 
 
+def every_file() -> dict[str, str]:
+    """The text of every file this script writes: the pilot's 30, then the 36
+    of part B of the clean baseline."""
+    return {**files(), **baseline_files()}
+
+
 def differing(root: Path = REPO) -> list[str]:
     """The paths whose file is missing, or is not what this script writes."""
     return [
         path
-        for path, text in files().items()
+        for path, text in every_file().items()
         if not (root / path).is_file() or (root / path).read_text(encoding="utf-8") != text
     ]
 
@@ -530,11 +688,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         stale = differing()
         for path in stale:
             print(f"differs: {path}")
-        print(f"{len(files()) - len(stale)} of {len(files())} files are as the script writes them")
+        total = len(every_file())
+        print(f"{total - len(stale)} of {total} files are as the script writes them")
         return 1 if stale else 0
-    for path, text in files().items():
+    for path, text in every_file().items():
         (REPO / path).write_text(text, encoding="utf-8")
-    print(f"wrote {len(files())} files")
+    print(f"wrote {len(every_file())} files")
     return 0
 
 

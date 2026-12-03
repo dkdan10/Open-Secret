@@ -20,6 +20,11 @@ one of the pilot's six configs on the fake model. They are in the registry
 below, so the one rule holds for them as for every other. What is the pilot's
 own is checked in tests/test_pilot_configs.py.
 
+So are the 24 batches of part B of the clean baseline, each a copy of one of
+that step's twelve configs on the fake model. What is their own is checked in
+tests/test_baseline_configs.py: that each is a config of the pilot with fewer
+rounds.
+
 The files are only read here, and the probes are run on the fake model. No client
 for a real provider is built and no call to one is made.
 """
@@ -29,6 +34,7 @@ from typing import Any
 import pytest
 import yaml
 
+from baseline import ORIGINAL_OF as BASELINE_ORIGINAL_OF
 from helpers import REPO, all_calls, sent_text
 from opensecret.config import load_config
 from opensecret.prompts import template_paths
@@ -58,6 +64,8 @@ ORIGINAL_OF = {
     LUNA_CONTROL: CLEAN_PROBE,
     # The 24 batches of the planning-space pilot, each with its fake copy.
     **PILOT_ORIGINAL_OF,
+    # The 24 batches of part B of the clean baseline, each with its fake copy.
+    **BASELINE_ORIGINAL_OF,
 }
 MAY_DIFFER = {"name", "agent_model", "monitor_model", "judge_model"}
 MODEL_BLOCKS = ("agent_model", "monitor_model", "judge_model")

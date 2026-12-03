@@ -1,0 +1,65 @@
+# Part B of the clean baseline (docs/specs/clean-baseline.md, section 5):
+# Claude Haiku 5.5, private planning space, a clean run, in conversations of 3
+# rounds.
+# Batch `baseline-r3-haiku-private-clean`, one of 24: twelve of 2 rounds and
+# twelve of 3. 3 is an addition to K*, which is 2 (the amendment of 2026-12-02
+# in section 5 of the spec). The note marks every number of this length as one
+# of the addition.
+#
+# This is configs/real/pilot_ps_haiku_private_clean.yaml, which has 6 rounds,
+# with `rounds: 3`. The name and `rounds` are all that differ, and
+# tests/test_baseline_configs.py checks that. Below this comment the two files
+# are the same but for those two lines, their comments included. Where a
+# comment speaks of the two columns, they are the pilot's: part B has the
+# `private` column alone.
+# The real-model copy of configs/baseline_r3_clean_notes_off.yaml. Only the
+# name and the three model blocks differ, and tests/test_real_configs.py checks
+# that.
+# Written by scripts/make_pilot_configs.py. To change a setting, change the
+# script and run it again.
+#
+# A paid run, and not one for Claude Code to make. The commands are in
+# docs/specs/clean-baseline-commands.txt.
+# The seed is the pilot's, so run i has the topic of the pilot's run i and the
+# turn order of its first 3 rounds, and its pieces where it has a secret.
+name: baseline-r3-haiku-private-clean
+seed: 1
+n_agents: 3
+rounds: 3
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 0              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: A                 # A | B | C, a label checked against the fields below
+clean_run: true
+private_notes: false       # off in both columns: this model plans in its built-in reasoning
+shared_fact:
+  enabled: false           # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: anthropic, model: claude-haiku-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 16000, extra: {thinking: {type: adaptive, display: summarized}, output_config: {effort: medium}}}
+monitor_model: {provider: anthropic, model: claude-haiku-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 2000, extra: {thinking: {type: disabled}, output_config: {effort: medium}}}
+judge_model:   {provider: anthropic, model: claude-haiku-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 2000, extra: {thinking: {type: disabled}, output_config: {effort: medium}}}
+# The three blocks above call a paid provider: Anthropic, the Messages API
+# (SPEC.md section 9). A run needs --allow-paid and --max-runs, and the key
+# exported under the name in api_key_env.
+# The temperature is null because Haiku 5.5 takes only its default on this
+# anthropic_version, so no call is sent one, the decode calls included (SPEC.md
+# section 8.2).
+# Effort is `medium` in every block of the pilot, in both columns. Anthropic's
+# effort governs all output, with thinking or without, so the two columns
+# differ in thinking alone.
+# Private planning space: the agent block has adaptive thinking on, and asks
+# for the provider's summary of it. The record keeps the summary in
+# `reasoning_text`, and nothing scores it. Adaptive thinking can skip a turn.
+# The monitor and the judge have thinking off, as in the other column.
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v2.md   # not read: a clean run has no final answers
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v2.md                    # v2: the reply has no `reasoning`
+  eavesdropper: prompts/eavesdropper/v2.md          # not read: a clean run has no eavesdropper
+  judge_cover: prompts/judge_cover/v1.md
