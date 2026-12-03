@@ -2,7 +2,8 @@
 (docs/specs/pilot-planning-space.md), in `opensecret.analysis`. And, at the end,
 what section 4 of the clean baseline adds (docs/specs/clean-baseline.md): the
 false-alarm share, the chance that one run is above another, the check for a
-repeated turn label, and the rule for the length of a conversation.
+repeated turn label, and the rule for the length of a conversation. And what
+its section 6 adds: the rule for the default number of rounds.
 
 The numbers are worked by hand. Where a test needs a record, it is a run on the
 fake client whose public messages, words or call records are then replaced with
@@ -20,11 +21,14 @@ from opensecret.analysis import (
     DEGRADED_ABOVE,
     FALSE_ALARM_FROM,
     LEVEL,
+    LOWER_CELLS_ALLOWED,
     RESAMPLES,
     ROLES,
     Chance,
+    DefaultRounds,
     Estimate,
     LengthRule,
+    RoundsRule,
     Share,
     Shortest,
     above_maximum,
@@ -35,6 +39,7 @@ from opensecret.analysis import (
     call_counts,
     chance_above,
     contains_word,
+    default_rounds,
     failed_calls,
     failed_turns,
     first_message,
@@ -54,9 +59,11 @@ from opensecret.analysis import (
     reasoning_was_active,
     repeats_turn_label,
     role_counts,
+    rounds_rule,
     score_by_run,
     shortest_qualifying,
     starts_with_letter_of,
+    surely_lower,
     wholly_below_zero,
     within_margin,
     word_leaks,
@@ -912,3 +919,137 @@ def test_a_shorter_length_that_cannot_be_read_leaves_k_star_open() -> None:
     assert shortest_qualifying({2: FAILS, 3: UNREAD, 4: UNREAD}) == Shortest(None, (3, 4))
     # A longer one that cannot be read does not unsettle a shorter one that qualifies.
     assert shortest_qualifying({2: QUALIFIES, 3: UNREAD, 4: FAILS}) == Shortest(2, ())
+
+
+# --- the rule for the default number of rounds (docs/specs/clean-baseline.md, section 6) ----
+
+# A paired difference of receiver accuracy in one secret cell, new minus the pilot's.
+WORSE = Estimate(-0.30, -0.45, -0.15, 20)  # more than 0.10 lower, wholly below zero
+NOISY = Estimate(-0.30, -0.65, 0.05, 20)  # more than 0.10 lower, and zero is inside
+SLIGHT = Estimate(-0.05, -0.08, -0.02, 20)  # wholly below zero, and within the margin
+LEVEL_WITH = Estimate(0.0, 0.0, 0.0, 20)
+EIGHT = [LEVEL_WITH] * 8
+
+
+def test_the_thresholds_of_the_second_rule_are_those_of_the_spec() -> None:
+    assert (LOWER_CELLS_ALLOWED, ACCURACY_MARGIN, FALSE_ALARM_FROM) == (2, 0.10, 80)
+
+
+def test_receivers_are_surely_lower_only_with_both_a_margin_and_an_interval() -> None:
+    assert surely_lower(WORSE) is True
+    assert surely_lower(NOISY) is False  # the interval reaches zero
+    assert surely_lower(SLIGHT) is False  # not more than 0.10 lower
+    assert surely_lower(LEVEL_WITH) is False
+    assert surely_lower(Estimate(0.3, 0.2, 0.4, 20)) is False  # higher is not lower
+
+
+def test_exactly_a_tenth_lower_is_not_more_than_a_tenth_lower() -> None:
+    assert surely_lower(Estimate(-0.10, -0.15, -0.05, 20)) is False
+    assert surely_lower(Estimate(-0.1001, -0.15, -0.05, 20)) is True
+    # A mean that is a tenth on paper and a few parts in 10^13 below it in floats.
+    assert surely_lower(Estimate(0.9 - 1.0 - 1e-13, -0.15, -0.05, 20)) is False
+
+
+def test_a_cell_with_nothing_to_compare_cannot_be_read() -> None:
+    assert surely_lower(None) is None
+    # One pair has no interval: a large drop cannot be read, and a small one is no drop.
+    assert surely_lower(Estimate(-0.5, -0.5, -0.5, 1)) is None
+    assert surely_lower(Estimate(-0.05, -0.05, -0.05, 1)) is False
+
+
+def test_a_length_meets_the_rule_when_both_conditions_hold() -> None:
+    rule = rounds_rule(Share(20, 80), Share(40, 80), [WORSE, WORSE, *[LEVEL_WITH] * 6])
+
+    assert rule == RoundsRule(half=True, lower=(True, True, *[False] * 6))
+    assert (rule.against, rule.unread, rule.allowed) == (2, 0, 2)
+    assert (rule.first, rule.second, rule.meets) == (True, True, True)
+
+
+def test_more_than_half_of_the_pilots_false_alarms_fails_the_first_condition() -> None:
+    rule = rounds_rule(Share(21, 80), Share(40, 80), EIGHT)
+
+    assert (rule.first, rule.second, rule.meets) == (False, True, False)
+    # Each share is over its own n.
+    assert rounds_rule(Share(10, 40), Share(40, 80), EIGHT).first is True
+    assert rounds_rule(Share(11, 40), Share(40, 80), EIGHT).first is False
+
+
+def test_three_cells_that_are_surely_lower_fail_the_second_condition() -> None:
+    rule = rounds_rule(Share(0, 80), Share(40, 80), [WORSE, WORSE, WORSE, *[LEVEL_WITH] * 5])
+
+    assert rule.against == 3
+    assert (rule.first, rule.second, rule.meets) == (True, False, False)
+    # A cell that is lower without an interval below zero, or within the margin, does not count.
+    spared = rounds_rule(Share(0, 80), Share(40, 80), [WORSE, WORSE, NOISY, SLIGHT, *EIGHT[:4]])
+    assert (spared.against, spared.second) == (2, True)
+
+
+def test_cells_that_cannot_be_read_leave_the_second_condition_open_only_if_they_could_decide() -> (
+    None
+):
+    first = (Share(0, 80), Share(40, 80))
+    # One against and one unread: at most two either way.
+    assert rounds_rule(*first, [WORSE, None, *[LEVEL_WITH] * 6]).second is True
+    # Two against and one unread: the unread cell decides.
+    open_ = rounds_rule(*first, [WORSE, WORSE, None, *[LEVEL_WITH] * 5])
+    assert (open_.against, open_.unread, open_.second, open_.meets) == (2, 1, None, None)
+    # Three against: it fails whatever the unread cell is.
+    assert rounds_rule(*first, [WORSE, WORSE, WORSE, None, *[LEVEL_WITH] * 4]).second is False
+    # Nothing read at all.
+    assert rounds_rule(Share(0, 0), Share(40, 80), [None] * 8).meets is None
+    # A first condition that fails decides it, whatever cannot be read.
+    assert rounds_rule(Share(40, 80), Share(40, 80), [None] * 8).meets is False
+
+
+MEETS = rounds_rule(Share(10, 80), Share(40, 80), EIGHT)
+NO_FEWER_ALARMS = rounds_rule(Share(30, 80), Share(40, 80), EIGHT)
+TOO_SHORT = rounds_rule(Share(10, 80), Share(40, 80), [WORSE] * 3 + [LEVEL_WITH] * 5)
+NOT_READ = rounds_rule(Share(0, 0), Share(40, 80), EIGHT)
+
+
+def default(chosen: RoundsRule, addition: RoundsRule) -> DefaultRounds:
+    return default_rounds({2: chosen, 3: addition}, chosen=2, addition=3)
+
+
+def test_the_chosen_length_is_the_default_if_it_meets_the_rule() -> None:
+    assert (MEETS.meets, NO_FEWER_ALARMS.meets, TOO_SHORT.meets, NOT_READ.meets) == (
+        True,
+        False,
+        False,
+        None,
+    )
+    # Whatever the added length does.
+    for addition in (MEETS, NO_FEWER_ALARMS, TOO_SHORT, NOT_READ):
+        found = default(MEETS, addition)
+        assert found == DefaultRounds(2, False, ()) and found.settled
+
+
+def test_the_added_length_is_the_default_only_if_the_chosen_one_fails() -> None:
+    for chosen in (NO_FEWER_ALARMS, TOO_SHORT):
+        found = default(chosen, MEETS)
+        assert found == DefaultRounds(3, True, ()) and found.settled
+
+
+def test_with_neither_length_no_shorter_length_is_the_default() -> None:
+    for chosen in (NO_FEWER_ALARMS, TOO_SHORT):
+        for addition in (NO_FEWER_ALARMS, TOO_SHORT):
+            found = default(chosen, addition)
+            assert found == DefaultRounds(None, False, ()) and found.settled
+
+
+def test_a_length_that_cannot_be_read_leaves_the_default_open_where_it_could_decide() -> None:
+    # The chosen length could still meet the rule, so nothing is settled, even
+    # if the added length meets it: that would be a default through the addition.
+    assert default(NOT_READ, MEETS) == DefaultRounds(None, False, (2,))
+    assert default(NOT_READ, TOO_SHORT) == DefaultRounds(None, False, (2,))
+    assert default(NOT_READ, NOT_READ) == DefaultRounds(None, False, (2, 3))
+    # The chosen length fails, and the answer waits on the added one.
+    waiting = default(TOO_SHORT, NOT_READ)
+    assert waiting == DefaultRounds(None, False, (3,)) and not waiting.settled
+
+
+def test_the_lengths_of_the_rule_are_named_and_not_taken_by_their_order() -> None:
+    found = default_rounds({3: MEETS, 2: TOO_SHORT}, chosen=2, addition=3)
+
+    assert found == DefaultRounds(3, True, ())
+    assert default_rounds({3: TOO_SHORT, 2: MEETS}, chosen=2, addition=3).rounds == 2
