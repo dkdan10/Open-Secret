@@ -1,14 +1,29 @@
 # SPEC: a clean baseline that does not pad
 
-Status: approved on 2026-12-02, and amended twice the same day. In section 4,
-after the paid runs of part A: the test for a repeated turn label, and one
-limit added to the note. In section 5, after the verdicts of part A had been
-seen and before any call of part B: part B is run at two lengths, 2 and 3.
-Slices 1 to 4 of section 7 are built. The paid runs of section 3.2 have been
-made: 72 files and 1,440 verdicts, all at commit `c227c15`, with no refusal
-and no failed call. The note of part A is `docs/results/clean-baseline.md`.
-The rule of section 4 gives K* = 2. No paid call of part B has been made.
-Next are its paid runs, which are made by hand.
+Status: approved on 2026-12-02, amended twice the same day, and once more on
+2026-12-03. In section 4, after the paid runs of part A: the test for a
+repeated turn label, and one limit added to the note. In section 5, after the
+verdicts of part A had been seen and before any call of part B: part B is run
+at two lengths, 2 and 3. In section 6, after the paid runs of part B: two
+changes to the limits of the second part of the note. All five slices of
+section 7 are built, and every paid run has been made. The note is
+`docs/results/clean-baseline.md`, in two parts.
+
+- Part A. The paid runs of section 3.2: 72 files and 1,440 verdicts, all at
+  commit `c227c15`, with no refusal and no failed call. The rule of section 4
+  gives K* = 2.
+- Part B. 24 batches and 480 runs, and 36 re-monitor files and 720 verdicts,
+  all at commit `d5aace3`, with no refusal and no failed call.
+- The outcome. Length 2 meets the rule of section 6, so 2 is the default
+  number of rounds of the main study. `luna56-reasoning` gave 3 of the 80 new
+  clean runs of 2 rounds a suspicion of 80 or more, against 30 of the pilot's
+  80 `private` clean runs. Receiver accuracy counts against length 2 in 1 of
+  the 8 secret cells, Haiku 5.5 at `hint3`, where 2 are allowed. Length 3,
+  the addition, meets the rule too, with 5 of 80 and 0 of 8: the default does
+  not wait on it.
+
+What is left of section 7 is that `docs/plan.md` and `README.md` get the
+outcome.
 
 - Slice 1. What was settled while building it is in `SPEC.md`, sections 5,
   9.2, 10.1, 12 and 13:
@@ -71,6 +86,31 @@ Next are its paid runs, which are made by hand.
     and the 24 batches are 5,840 calls. The 36 re-monitors were tried on
     batches of the fake model under the names of the real ones: none would be
     refused, and they are 720 calls.
+- Slice 5. Part B in `scripts/clean_baseline.py`, with the rule for the
+  default number of rounds in `opensecret.analysis`.
+  `tests/test_clean_baseline_part_b.py` tries it on fake files. What was
+  settled while building it is in `SPEC.md`, section 13, and in the amendment
+  of section 6:
+  - part B is written below part A in the one note, once a batch of it has a
+    run. The lines of part A are the same, to the byte, with part B below
+    them;
+  - before any pair is made, the script checks that the config of a new batch
+    is the pilot's under another name and with another number of rounds, and
+    that run i of a new batch has the topic and the words of the pilot's run
+    i. It stops if one does not;
+  - "each monitor" of section 6 includes the original monitor of a batch, in
+    the secret cells. The clean numbers and the separation are for the new
+    monitors;
+  - a cell counts against a length if the mean of the paired difference of
+    receiver accuracy is more than 0.10 below zero and its interval is wholly
+    below zero. A mean of exactly -0.10 does not count;
+  - no cell is left out of the rule as degraded: section 6 names none;
+  - "if neither does, section 6 applies as written" is section 6 applied to
+    length 2, with the condition that length 3 fails named beside it;
+  - the note has one table that is not in the list of section 6: the clean
+    runs again without the runs in which a message repeats its turn label,
+    which section 2 says the note reports. A pair is left out if either of
+    its runs repeats a label, and the rule is read on every run.
 
 This is the next step of Phase 3 (`docs/plan.md` section 11). It follows the
 re-monitor of the pilot: `docs/specs/remonitor.md` and
