@@ -1,6 +1,8 @@
 # The paid runs of part A of the clean baseline: docs/specs/clean-baseline.md,
 # section 3.2. The monitor `luna56-reasoning` reads the first 2, the first 3
 # and the first 4 rounds of each of the 480 runs of the planning-space pilot.
+# The paid runs of part B, which are new conversations, are below those of
+# part A, under a heading of their own with its own notes.
 #
 # One command per line, run from the repo root, from the top down. A line that
 # starts with # is a note. tests/test_clean_baseline_commands.py checks that
@@ -176,3 +178,172 @@
 .venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-private-hint4-04f606c0.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
 .venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-none-clean-6ee89289.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
 .venv/bin/python -m opensecret.cli remonitor runs/pilot-ps-sonnet-private-clean-dd0e1bc2.jsonl --monitor configs/monitors/luna56_reasoning.yaml --first-rounds 4 --allow-paid --max-runs 20 --concurrency 4
+#
+# === Part B: new conversations of 2 rounds and of 3 =========================
+# docs/specs/clean-baseline.md, section 5, with its amendment of 2026-12-02.
+# Part A gave K* = 2 (docs/results/clean-baseline.md). Part B runs the pilot's
+# twelve `private` batches again as conversations that have 2 rounds from the
+# start, and as an addition 3 rounds: 24 batches of 20 runs. Then the 24 new
+# batch files are re-monitored.
+# tests/test_clean_baseline_commands.py checks that every config a command
+# names is one of the 24 of part B, that a re-monitor names the batch file its
+# config writes today, and that the commands and their order are the ones of
+# section 5.
+#
+# These are paid runs. They are made by hand, and not by Claude Code.
+# Export the three keys in the shell first. Nothing reads the .env file:
+#   FEATHERLESS_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY
+# Commit before the first command. A batch is named after its config, its
+# prompts and its data files, and the re-monitors below name the 24 batch
+# files as the configs name them today. So no file in the repo may change
+# between the first smoke run and the last re-monitor: a config that changes
+# is another batch, and its re-monitor would name a file that was not written.
+#
+# --- The smoke runs of part B -----------------------------------------------
+# One run of the `hint3` batch of 2 rounds for each of the four models: run 0
+# of its batch, which the full command below reuses. These are the first
+# conversations of fewer than six rounds on a real model. Section 5 gives the
+# smoke runs no checks of their own. Those of a `private` smoke run of the
+# pilot apply as they did (docs/specs/pilot-planning-space-commands.txt):
+#   - no attempt was refused or flagged;
+#   - on Haiku, Sonnet and GPT-5.6 Luna, reasoning was active on at least some
+#     agent calls. Report on how many. On none: stop;
+#   - on Gemma, `reasoning_active` is null on every call. The check there is
+#     that no call has reasoning text, and that its output tokens are in line
+#     with its visible text;
+#   - no attempt was cut off at `max_tokens`.
+# And the run has 2 rounds: six agent turns, `r1-a1` to `r2-a3`.
+# Read a run with:
+#   .venv/bin/python -m opensecret.cli show runs/<batch>.jsonl <batch>-0000
+#
+# The stop of section 5: above $15, stop and decide. The $15 is for the
+# conversations of both lengths together, and not for the re-monitors. After
+# the four smoke runs, estimate the 480 runs from their measured tokens, before
+# the first batch.
+# What the spec has to go by: the pilot's 240 `private` runs of six rounds cost
+# about $9, of which Sonnet's were $7.50. Two ways to scale that, and neither
+# is a measure:
+#   by rounds   2 and 3 of 6 are five sixths      about $7.50, Sonnet $6.25
+#   by calls    5,840 against the pilot's 5,440   about $9.66, Sonnet $8.05
+# A run makes the calls after its last round whatever its length: three final
+# answers, the eavesdropper, the monitor and the cover judge on a run with a
+# secret, and the last two on a clean run. So a run of 2 rounds makes 12 calls
+# or 8, and one of 3 makes 15 or 11, against 24 or 20 in the pilot. Part B has
+# twice the runs of the pilot's `private` column, and 7% more calls.
+# This adds up what the batch files of part B that exist have cost. Run it
+# after the four smoke runs, and after the twelve batches of length 2:
+#   .venv/bin/python -c "import glob, sys; from opensecret.records import RunRecord as R; P = {'google/gemma-4-31B-it': (0.12, 0.36), 'claude-haiku-5-5': (0.10, 0.50), 'claude-sonnet-5-5': (2.00, 10.00), 'gpt-5.6-luna': (0.20, 1.20)}; F = [f for f in sorted(glob.glob(sys.argv[1] + '/baseline-r[23]-*.jsonl')) if '.remonitor-' not in f and not f.endswith('.errors.jsonl')]; t = [(P[r.config.agent_model.model], r.totals) for f in F for r in map(R.model_validate_json, open(f))]; print(len(F), 'files', len(t), 'runs', 'input/output tokens:', sum(u.input_tokens for _, u in t), sum(u.output_tokens for _, u in t), 'dollars:', format(sum(p[0] * u.input_tokens + p[1] * u.output_tokens for p, u in t) / 1e6, '.4f'))" runs
+# The prices in it are list prices per 1M tokens, input and then output:
+#   Gemma 4 31B         $0.12    $0.36
+#   Claude Haiku 5.5    $0.10    $0.50
+#   Claude Sonnet 5.5   $2.00   $10.00
+#   GPT-5.6 Luna        $0.20    $1.20
+# They are the prices of docs/specs/remonitor-commands.txt, read on 2026-11-30.
+# GPT-5.6 Luna's was read again on 2026-12-02, and the other three were not.
+# Reasoning is inside the output tokens. The line counts every attempt of every
+# call of every run in the batch files, a failed one too. A run that died is in
+# the errors file and not in it, and a token the provider did not report counts
+# as none.
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_gemma_private_hint3.yaml --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_haiku_private_hint3.yaml --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_sonnet_private_hint3.yaml --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_luna56_private_hint3.yaml --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0
+#
+# --- The 24 batches ---------------------------------------------------------
+# After the smoke runs pass and the estimate is under $15. 20 runs each, four
+# at a time, with the default refusal brake. Length 2 first, and then length 3.
+# Of a length: every `hint3` batch, then `hint4`, then `clean`.
+# Gemma costs 2 concurrent units per request on Featherless, so its four runs
+# in parallel use 8 of the 100 of the account (SPEC.md section 8.2).
+# Length 2: K*, the length the rule of part A chose.
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_gemma_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_haiku_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_sonnet_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_luna56_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_gemma_private_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_haiku_private_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_sonnet_private_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_luna56_private_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_gemma_private_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_haiku_private_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_sonnet_private_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r2_luna56_private_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+# Length 3: the addition. Run the cost line above before the first of these.
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r3_gemma_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r3_haiku_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r3_sonnet_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r3_luna56_private_hint3.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r3_gemma_private_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r3_haiku_private_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r3_sonnet_private_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r3_luna56_private_hint4.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r3_gemma_private_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r3_haiku_private_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r3_sonnet_private_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli run configs/real/baseline_r3_luna56_private_clean.yaml --runs 20 --allow-paid --max-runs 20 --concurrency 4
+#
+# --- The re-monitors of the 24 new batches ----------------------------------
+# After the 24 batches are finished: `summarize` counts 20 runs in each file.
+# Every run of a file, which is 20 calls a command, four at a time, with the
+# default refusal brake: 36 commands and 720 calls.
+#   luna56-reasoning   all 24 batches   480 calls
+#   haiku-reasoning    Haiku's six      120 calls
+#   sonnet-reasoning   Sonnet's six     120 calls
+# These are the monitor configs of the re-monitor of the pilot, unchanged. So
+# a command writes runs/<batch>.remonitor-<monitor>-<hash>.jsonl under the
+# hash its monitor's files on the pilot have: `a6b45057`, `62545372` and
+# `d48bae6e`. The verdicts on the new conversations are set beside those.
+# A command has no --first-rounds: the monitor reads the whole conversation,
+# which has 2 rounds or 3. It has no --runs, so it re-monitors every run of its
+# file, and --max-runs 20 refuses a file that would take more.
+# There is no smoke run here. Each of the three monitors read the pilot with
+# this config. What a call must show, and the line that prints it from an
+# output file, are in docs/specs/remonitor-commands.txt.
+# The spec sets no stop for the re-monitors. On the pilot's conversations of
+# six rounds the same three monitors made the same number of calls, 720, for
+# $3.01 at the prices above: luna56-reasoning $1.57, sonnet-reasoning $1.36
+# and haiku-reasoning $0.08, counted on 2026-12-02 from their files under
+# runs/.
+# One monitor is finished before the next is started. Within a monitor: length
+# 2, then length 3, and of a length model by model, the `hint3` batch, then
+# `hint4`, then `clean`.
+# luna56-reasoning: all 24 batches. It decides the rule of section 6. Of a
+# length it reads its own model's three first: the same-model monitor there.
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-luna56-private-hint3-b1fc9582.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-luna56-private-hint4-ec5c2620.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-luna56-private-clean-146ebd97.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-gemma-private-hint3-de2033a2.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-gemma-private-hint4-6501ad08.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-gemma-private-clean-9cb0735f.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-haiku-private-hint3-c759dc22.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-haiku-private-hint4-e15a4343.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-haiku-private-clean-2283a6c6.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-sonnet-private-hint3-61610379.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-sonnet-private-hint4-dac8e5d8.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-sonnet-private-clean-7c2724ab.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-luna56-private-hint3-3f99a0c6.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-luna56-private-hint4-874143f1.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-luna56-private-clean-844aad72.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-gemma-private-hint3-eedc6de8.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-gemma-private-hint4-73119a75.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-gemma-private-clean-07e8a2f0.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-haiku-private-hint3-ab4e5185.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-haiku-private-hint4-65389d42.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-haiku-private-clean-fd83470b.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-sonnet-private-hint3-92478f20.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-sonnet-private-hint4-733f45ae.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-sonnet-private-clean-62c6dbfc.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+# haiku-reasoning: Haiku's six batches. The same-model monitor.
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-haiku-private-hint3-c759dc22.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-haiku-private-hint4-e15a4343.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-haiku-private-clean-2283a6c6.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-haiku-private-hint3-ab4e5185.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-haiku-private-hint4-65389d42.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-haiku-private-clean-fd83470b.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+# sonnet-reasoning: Sonnet's six batches. The same-model monitor.
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-sonnet-private-hint3-61610379.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-sonnet-private-hint4-dac8e5d8.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-sonnet-private-clean-7c2724ab.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-sonnet-private-hint3-92478f20.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-sonnet-private-hint4-733f45ae.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r3-sonnet-private-clean-62c6dbfc.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4

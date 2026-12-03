@@ -1,10 +1,13 @@
-"""The command file of part A of the clean baseline:
+"""The command file of the clean baseline:
 docs/specs/clean-baseline-commands.txt.
 
-It holds the paid runs of the step, one command per line: one smoke run, then
-the 72 re-monitors of the first 2, 3 and 4 rounds of the pilot's 24 batches
-(docs/specs/clean-baseline.md, section 3.2). The commands are made by hand.
-Here they are only read.
+It holds the paid runs of the step, one command per line. Part A is one smoke
+run, then the 72 re-monitors of the first 2, 3 and 4 rounds of the pilot's 24
+batches (docs/specs/clean-baseline.md, section 3.2). Part B is below it, under
+a heading of its own: four smoke runs, the 24 batches of new conversations of
+2 rounds and of 3, and the 36 re-monitors of those 24 batch files (section 5,
+with its amendment of 2026-12-02). The commands are made by hand. Here they
+are only read.
 
 The batch files a command names are under `runs/`, which is not in git. So a
 batch is checked against the table "What was run" of the pilot's results note,
@@ -14,6 +17,11 @@ Each command is then tried with a batch made on the fake model in the place of
 the pilot's: as a dry run, which builds no client and needs no API key, and
 through to its verdicts with a scripted `Server` where the provider would be.
 No request leaves the process.
+
+A batch of part B does not exist until its command is run. A re-monitor of
+part B names its file all the same, by the name its config gives today, and
+that is checked here. Such a command is tried on a batch of the fake model
+under that name, of 2 rounds or 3 as the real one will have.
 """
 
 import fnmatch
@@ -25,26 +33,43 @@ from pathlib import Path
 
 import pytest
 
+from baseline import BATCHES as NEW_BATCHES
+from baseline import LENGTHS as NEW_LENGTHS
+from baseline import ORIGINAL_OF as NEW_ORIGINAL_OF
+from baseline import baseline
 from helpers import REPO, block, make_config
 from http_helpers import KEY, Reply, Server
-from monitors import TEMPLATE, batch_file, batches_of, config_path, pilot_batches
+from monitors import READS, TEMPLATE, batch_file, batches_of, config_path, pilot_batches
 from opensecret import clients as clients_module
-from opensecret.batch import DEFAULT_MAX_REFUSALS, plan_batch, run_batch
+from opensecret.batch import (
+    DEFAULT_MAX_REFUSALS,
+    batch_name,
+    calls_per_run,
+    plan_batch,
+    run_batch,
+)
 from opensecret.cli import OK, main
-from opensecret.config import load_monitor_config
+from opensecret.config import load_config, load_monitor_config
 from opensecret.prompts import load_template
+from opensecret.records import append_record, calls_of
 from opensecret.remonitor import ERRORS_SUFFIX, output_name
-from pilot import BATCHES
+from opensecret.summarize import read_records
+from pilot import BATCHES, CONDITIONS, MODELS, real
+from test_pilot_commands import config_of
+from test_pilot_commands import flags_of as run_flags_of
 from test_remonitor_commands import (
+    KEY_VARIABLES,
     REMONITOR,
     arguments,
     dry_run,
     field,
     flags_of,
+    monitor_of,
     served,
     source_of,
     verdicts,
 )
+from test_remonitor_commands import full_command as whole_command
 from test_remonitor_configs import CLIENT, REPLY, provider_reply
 from test_remonitor_note import WRITTEN_UNDER
 
@@ -68,6 +93,28 @@ FULLS = len(PAIRS)
 # The smoke run: the first 2 rounds of run 0 of GPT-5.6 Luna's `private` `clean` batch.
 SMOKE = (2, ("luna56", "private", "clean"))
 
+# Part B (section 5, with its amendment). Four smoke runs: each model's `hint3`
+# batch of 2 rounds. Then the 24 batches: length 2 and then length 3, and of a
+# length every `hint3` batch, then `hint4`, then `clean`.
+RUN = ".venv/bin/python -m opensecret.cli run"
+B_SMOKE_RUNS = [(2, model, "hint3") for model in MODELS]
+B_RUNS = [
+    (k, model, condition) for k in NEW_LENGTHS for condition in CONDITIONS for model in MODELS
+]
+# Then the re-monitors of the 24 new batch files, one monitor after the other:
+# GPT-5.6 Luna's on every one, and Haiku's and Sonnet's on their own model's
+# six. Of a monitor: length 2 and then length 3, and of a length model by
+# model, its own first, the `hint3` batch, then `hint4`, then `clean`.
+B_MONITORS = ("luna56-reasoning", "haiku-reasoning", "sonnet-reasoning")
+B_PAIRS = [
+    (monitor, (k, model, condition))
+    for monitor in B_MONITORS
+    for k in NEW_LENGTHS
+    for model in READS[monitor]
+    for condition in CONDITIONS
+]
+B_SMOKES, B_BATCHES, B_REMONITORS = len(B_SMOKE_RUNS), len(B_RUNS), len(B_PAIRS)
+
 
 def smoke_command(file: str, k: int) -> str:
     return (
@@ -83,13 +130,38 @@ def full_command(file: str, k: int) -> str:
     )
 
 
+# The line of the file that part B starts with. What is above it is part A.
+PART_B = "# === Part B: new conversations of 2 rounds and of 3 "
+
+
 def lines() -> list[str]:
     return (REPO / COMMANDS).read_text(encoding="utf-8").splitlines()
 
 
+def parts() -> tuple[list[str], list[str]]:
+    """The lines of part A, and the lines of part B from its heading on."""
+    found = lines()
+    (at,) = [index for index, line in enumerate(found) if line.startswith(PART_B)]
+    return found[:at], found[at:]
+
+
+def commands_in(found: list[str]) -> list[str]:
+    """Every line that is a command: not blank, and not a note."""
+    return [line for line in found if line.strip() and not line.startswith("#")]
+
+
 def commands() -> list[str]:
-    """Every line of the file that is a command: not blank, and not a note."""
-    return [line for line in lines() if line.strip() and not line.startswith("#")]
+    """The commands of part A: the smoke run, and then the 72 re-monitors."""
+    return commands_in(parts()[0])
+
+
+def part_b() -> list[str]:
+    """The commands of part B, which are below those of part A."""
+    return commands_in(parts()[1])
+
+
+def every_command() -> list[str]:
+    return commands_in(lines())
 
 
 def notes() -> str:
@@ -123,10 +195,22 @@ def written_by(command: str) -> str:
 
 
 def test_the_file_is_one_command_per_line_and_notes() -> None:
-    for line in lines():
+    above, below = parts()
+    for line in above:
         assert line == line.rstrip()
         assert not line or line.startswith("#") or line.startswith(f"{REMONITOR} "), line
-    for command in commands():
+    # Part B makes conversations too: its commands are runs, and then re-monitors.
+    for line in below:
+        assert line == line.rstrip()
+        assert (
+            not line
+            or line.startswith("#")
+            or line.startswith(f"{RUN} ")
+            or line.startswith(f"{REMONITOR} ")
+        ), line
+    assert every_command() == commands() + part_b()
+    assert len(every_command()) == (SMOKES + FULLS) + (B_SMOKES + B_BATCHES + B_REMONITORS)
+    for command in every_command():
         # One command, and nothing that would join a second to it.
         assert not set(command) & set(";&|<>`$\\"), command
         assert command.count("opensecret.cli") == 1
@@ -559,3 +643,566 @@ def test_the_cost_line_in_the_notes_adds_up_the_output_files_at_the_prices_in_th
     others += [name.removesuffix(".jsonl") + ERRORS_SUFFIX for name in written]
     others += [name.replace(MONITOR, "haiku-reasoning") for name in written]
     assert not any(fnmatch.fnmatchcase(f"runs/{name}", pattern) for name in others)
+
+
+# =============================================================================================
+# Part B: new conversations of 2 rounds and of 3 (section 5, with its amendment of 2026-12-02)
+# =============================================================================================
+
+
+def smoke_run(config: str) -> str:
+    return f"{RUN} {config} --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0"
+
+
+def batch_run(config: str) -> str:
+    return f"{RUN} {config} --runs 20 --allow-paid --max-runs 20 --concurrency 4"
+
+
+def new_names() -> dict[tuple[int, str, str], str]:
+    """The 24 batches of part B, each under the name its config gives it today:
+    the name of the config and a hash of the config, its prompts and its data
+    files."""
+    return {key: batch_name(load_config(REPO / baseline(*key)), REPO) for key in NEW_BATCHES}
+
+
+def b_smokes() -> list[str]:
+    return part_b()[:B_SMOKES]
+
+
+def b_batches() -> list[str]:
+    return part_b()[B_SMOKES : B_SMOKES + B_BATCHES]
+
+
+def b_remonitors() -> list[str]:
+    return part_b()[B_SMOKES + B_BATCHES :]
+
+
+def key_of(config: str) -> tuple[int, str, str]:
+    """The length, the model and the condition of a config of part B."""
+    (key,) = [key for key in NEW_BATCHES if baseline(*key) == config]
+    return key
+
+
+def notes_of_part_b() -> str:
+    """The notes of part B as one line, whatever their wrapping."""
+    return " ".join(
+        line.removeprefix("#").strip() for line in parts()[1] if line.startswith("#")
+    ).replace("  ", " ")
+
+
+# --- the commands --------------------------------------------------------------------------
+
+
+def test_part_b_is_four_smoke_runs_the_24_batches_and_then_the_36_re_monitors() -> None:
+    named = new_names()
+    found = part_b()
+
+    assert (B_SMOKES, B_BATCHES, B_REMONITORS) == (4, 24, 36) and len(found) == 64
+    # Smoke runs first: one run, one at a time, and a stop at the first refusal.
+    assert b_smokes() == [smoke_run(baseline(*key)) for key in B_SMOKE_RUNS]
+    # Then the batches: 20 runs, four at a time, with the default refusal brake.
+    assert b_batches() == [batch_run(baseline(*key)) for key in B_RUNS]
+    # Then every run of every new batch file, by each monitor that reads it.
+    assert b_remonitors() == [
+        whole_command(batch_file(named[key]), config_path(monitor)) for monitor, key in B_PAIRS
+    ]
+
+
+def test_every_config_of_part_b_has_its_batch_and_length_2_is_run_before_length_3() -> None:
+    named = [config_of(command) for command in b_batches()]
+
+    # Each of the 24 configs once, and no other config: not one of the pilot's.
+    assert sorted(named) == sorted(NEW_ORIGINAL_OF) and len(set(named)) == 24
+    for config in named:
+        assert (REPO / config).is_file(), config
+    keys = [key_of(config) for config in named]
+    assert [k for k, _, _ in keys] == [2] * 12 + [3] * 12
+    for k in NEW_LENGTHS:
+        of_length = [(model, condition) for length, model, condition in keys if length == k]
+        # All `hint3` batches, then `hint4`, then `clean`, and of each the four models.
+        assert [condition for _, condition in of_length] == (
+            ["hint3"] * 4 + ["hint4"] * 4 + ["clean"] * 4
+        )
+        assert [model for model, _ in of_length] == list(MODELS) * 3
+    # 20 runs a batch: the 480 runs of the amendment.
+    spec = " ".join((REPO / SPEC).read_text(encoding="utf-8").split())
+    assert 20 * len(named) == 480 and "private_<condition>.yaml`. 480 runs." in spec
+    assert (
+        "The smoke runs are at length 2: one per model, on its `hint3` config of 2 rounds. "
+        "Then the 24 batches, length 2 before length 3."
+    ) in spec
+
+
+def test_a_smoke_run_of_part_b_is_the_hint3_batch_of_2_rounds_of_each_model() -> None:
+    smokes = [key_of(config_of(command)) for command in b_smokes()]
+
+    assert smokes == [(2, model, "hint3") for model in ("gemma", "haiku", "sonnet", "luna56")]
+    # Each is a config that a batch command runs in full.
+    full = [config_of(command) for command in b_batches()]
+    for command in b_smokes():
+        assert full.count(config_of(command)) == 1
+
+
+def test_every_run_of_part_b_gives_allow_paid_and_max_runs_and_none_is_a_dry_run() -> None:
+    for index, command in enumerate(b_smokes() + b_batches()):
+        flags = run_flags_of(command)
+        smoke = index < B_SMOKES
+        assert "--allow-paid" in flags and flags["--allow-paid"] is None
+        # The cap is the size of the batch: nothing more can be run than was asked for.
+        assert flags["--max-runs"] == flags["--runs"] == ("1" if smoke else "20")
+        assert "--dry-run" not in flags and "--runs-dir" not in flags
+        assert flags["--concurrency"] == ("1" if smoke else "4")
+        # A smoke run stops at the first refusal. A batch has the default brake.
+        assert flags.get("--max-refusals") == ("0" if smoke else None)
+        assert set(flags) == {"--runs", "--allow-paid", "--max-runs", "--concurrency"} | (
+            {"--max-refusals"} if smoke else set()
+        )
+
+
+def test_every_re_monitor_of_part_b_reads_a_whole_file_and_a_whole_conversation() -> None:
+    for command in b_remonitors():
+        flags = flags_of(command)
+        assert "--allow-paid" in flags and flags["--allow-paid"] is None
+        assert "--dry-run" not in flags and "--runs-dir" not in flags
+        # No number of runs: every run of the file, and the cap is the 20 a batch has.
+        assert (flags["--max-runs"], flags["--concurrency"]) == ("20", "4")
+        # No --first-rounds: the conversation was 2 rounds or 3 from the start,
+        # and the monitor reads all of it. And the default refusal brake.
+        assert set(flags) == {"--monitor", "--allow-paid", "--max-runs", "--concurrency"}
+
+
+def test_a_re_monitor_of_part_b_names_the_batch_file_that_its_config_writes_today(
+    tmp_path: Path,
+) -> None:
+    named = new_names()
+
+    assert len(set(named.values())) == 24
+    for key, name in named.items():
+        k, model, condition = key
+        # As a run of the config would name its batch, and its file under `runs/`.
+        plan = plan_batch(load_config(REPO / baseline(*key)), 20, root=REPO, runs_dir=tmp_path)
+        assert plan.name == name and plan.path.name == f"{name}.jsonl"
+        assert re.fullmatch(rf"baseline-r{k}-{model}-private-{condition}-[0-9a-f]{{8}}", name)
+    files = {batch_file(name) for name in named.values()}
+    assert {source_of(command) for command in b_remonitors()} == files
+    # None is a batch of the pilot, and no command of part A reads one of them.
+    assert not files & {batch_file(name) for name in pilot_batches().values()}
+    assert not files & {source_of(command) for command in commands()}
+
+
+def test_each_monitor_of_part_b_reads_the_new_batches_the_amendment_gives_it() -> None:
+    by_name = {name: key for key, name in new_names().items()}
+    read: dict[str, list[tuple[int, str, str]]] = {}
+    for command in b_remonitors():
+        read.setdefault(monitor_of(command), []).append(by_name[batch_of(command)])
+
+    # One monitor is finished before the next is started.
+    assert [monitor_of(command) for command in b_remonitors()] == (
+        ["luna56-reasoning"] * 24 + ["haiku-reasoning"] * 6 + ["sonnet-reasoning"] * 6
+    )
+    # GPT-5.6 Luna's reads every new batch once. It decides the rule of section 6.
+    assert sorted(read["luna56-reasoning"]) == sorted(NEW_BATCHES)
+    # Haiku's and Sonnet's read their own model's six: three of each length.
+    for monitor, model in (("haiku-reasoning", "haiku"), ("sonnet-reasoning", "sonnet")):
+        assert sorted(read[monitor]) == sorted(key for key in NEW_BATCHES if key[1] == model)
+        assert len(read[monitor]) == 6
+    # Gemma's monitor on the notes template is not in part B.
+    assert set(read) == set(B_MONITORS) and "gemma-v1" not in read
+    for monitor, keys in read.items():
+        # Length 2, then length 3. Of a length: model by model, the monitor's
+        # own first, and of a model `hint3`, then `hint4`, then `clean`.
+        assert keys == [key for one, key in B_PAIRS if one == monitor]
+        assert [k for k, _, _ in keys] == sorted(k for k, _, _ in keys)
+        assert keys[0][1] == READS[monitor][0]
+        assert (REPO / config_path(monitor)).is_file()
+    # 20 runs a batch and one call a run.
+    assert 20 * len(b_remonitors()) == 480 + 120 + 120 == 720
+    spec = " ".join((REPO / SPEC).read_text(encoding="utf-8").split())
+    assert (
+        "The re-monitors cover all 24 new batches: `luna56-reasoning` on every one (480 "
+        "calls), `haiku-reasoning` and `sonnet-reasoning` on their own model's six (120 calls "
+        "each)."
+    ) in spec
+    assert "36 commands and 720 calls" in notes_of_part_b()
+
+
+def test_a_re_monitor_of_part_b_writes_under_the_hash_its_monitor_has_on_the_pilot() -> None:
+    written = []
+    for command in b_remonitors():
+        monitor = monitor_of(command)
+        config = load_monitor_config(REPO / config_path(monitor))
+        template = load_template(config.prompt, REPO)
+        name = output_name(batch_of(command), config, template)
+        # The monitor config and its template are as they were when the monitor
+        # read the pilot, so the verdicts on the new conversations are set beside
+        # the ones on the old. And the file is of a whole conversation.
+        assert name == f"{batch_of(command)}.remonitor-{monitor}-{WRITTEN_UNDER[monitor]}"
+        assert "-first" not in name
+        written.append(name)
+    assert len(set(written)) == 36
+    said = notes_of_part_b()
+    assert "runs/<batch>.remonitor-<monitor>-<hash>.jsonl" in said
+    hashes = [WRITTEN_UNDER[monitor] for monitor in B_MONITORS]
+    assert "`{}`, `{}` and `{}`".format(*hashes) in said
+
+
+# --- the notes of part B ---------------------------------------------------------------------
+
+
+def test_the_notes_of_part_b_name_the_three_keys_and_the_stop_of_section_5() -> None:
+    said = notes_of_part_b()
+    spec = " ".join((REPO / SPEC).read_text(encoding="utf-8").split())
+
+    # The three keys the 24 configs read, and no other.
+    keys = {
+        block.api_key_env
+        for key in NEW_BATCHES
+        for config in [load_config(REPO / baseline(*key))]
+        for block in (config.agent_model, config.monitor_model, config.judge_model)
+    }
+    assert keys == {"FEATHERLESS_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"}
+    assert "#   FEATHERLESS_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY" in parts()[1]
+    # The stop, and what the amendment says it is for.
+    assert "Estimate it from the smoke runs. Above $15: stop and decide." in spec
+    assert "The $15 stop is for the conversations of both lengths together." in spec
+    assert (
+        "The stop of section 5: above $15, stop and decide. The $15 is for the conversations "
+        "of both lengths together, and not for the re-monitors."
+    ) in said
+    assert "The spec sets no stop for the re-monitors." in said
+    # The checks of a smoke run are the pilot's, and the notes say that the spec gives none.
+    assert "Section 5 gives the smoke runs no checks of their own." in said
+    assert "And the run has 2 rounds: six agent turns, `r1-a1` to `r2-a3`." in said
+
+
+def test_the_calls_and_the_two_scalings_in_the_notes_follow_from_the_configs() -> None:
+    said = notes_of_part_b()
+    spec = " ".join((REPO / SPEC).read_text(encoding="utf-8").split())
+
+    def calls(paths: list[str]) -> int:
+        return sum(20 * calls_per_run(load_config(REPO / path)) for path in paths)
+
+    new = calls([baseline(*key) for key in NEW_BATCHES])
+    pilot = calls(
+        [real(model, "private", condition) for model in MODELS for condition in CONDITIONS]
+    )
+    assert (new, pilot) == (5840, 5440)
+    assert f"{new:,} against the pilot's {pilot:,}" in said
+    assert round(100 * (new / pilot - 1)) == 7 and "and 7% more calls." in said
+    # A run of each length and kind, against a run of the pilot.
+    per_run = {
+        (k, condition): calls_per_run(load_config(REPO / baseline(k, "haiku", condition)))
+        for k in NEW_LENGTHS
+        for condition in ("hint3", "clean")
+    }
+    assert per_run == {(2, "hint3"): 12, (2, "clean"): 8, (3, "hint3"): 15, (3, "clean"): 11}
+    six = [
+        calls_per_run(load_config(REPO / real("haiku", "private", condition)))
+        for condition in ("hint3", "clean")
+    ]
+    assert six == [24, 20]
+    assert (
+        "So a run of 2 rounds makes 12 calls or 8, and one of 3 makes 15 or 11, against 24 or "
+        "20 in the pilot."
+    ) in said
+    # What the spec has to go by, scaled by the rounds and by the calls.
+    assert "cost about $9, of which Sonnet's were $7.50" in spec
+    by_rounds = sum(NEW_LENGTHS) / 6
+    assert f"about ${9 * by_rounds:.2f}, Sonnet ${7.5 * by_rounds:.2f}" in said
+    assert f"about ${9 * new / pilot:.2f}, Sonnet ${7.5 * new / pilot:.2f}" in said
+    assert "about $7.50, Sonnet $6.25" in said and "about $9.66, Sonnet $8.05" in said
+    # What the three monitors cost on the pilot, which the notes add up.
+    assert "for $3.01 at the prices above" in said
+    assert "luna56-reasoning $1.57, sonnet-reasoning $1.36 and haiku-reasoning $0.08" in said
+    assert round(1.57 + 1.36 + 0.08, 2) == 3.01
+    assert "480 calls   959,825 input tokens   1,145,354 output tokens   $1.57" in "\n".join(
+        lines()
+    )
+
+
+# --- each run of part B, as a dry run ----------------------------------------------------------
+
+
+def dry_run_of_a_run(
+    command: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> str:
+    """What a `run` command prints as a dry run, from the repo root, with no
+    key in the environment. Nothing is run."""
+    words = shlex.split(command)
+    assert words[:4] == [".venv/bin/python", "-m", "opensecret.cli", "run"]
+    monkeypatch.chdir(REPO)
+    for variable in KEY_VARIABLES:
+        monkeypatch.delenv(variable, raising=False)
+    capsys.readouterr()
+    assert main([*words[3:], "--dry-run", "--runs-dir", str(tmp_path)]) == OK
+    printed = capsys.readouterr().out
+    assert "dry run: nothing was run and no model call was made" in printed
+    assert list(tmp_path.iterdir()) == []  # and nothing was written
+    return printed
+
+
+@pytest.mark.parametrize("index", range(B_SMOKES + B_BATCHES))
+def test_a_dry_run_of_every_run_of_part_b_says_the_real_one_would_not_be_refused(
+    index: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    command = (b_smokes() + b_batches())[index]
+    smoke = index < B_SMOKES
+    k, model, condition = key = key_of(config_of(command))
+    printed = dry_run_of_a_run(command, tmp_path, monkeypatch, capsys)
+
+    assert (
+        "real command:        would not be refused by the paid-run guard or by --max-runs"
+    ) in printed
+    assert field(printed, "runs asked for") == field(printed, "runs to execute")
+    assert field(printed, "runs asked for") == ("1" if smoke else "20")
+    # K rounds of three turns, and the calls after the last round.
+    after = 2 if condition == "clean" else 6
+    assert field(printed, "model calls per run") == str(3 * k + after)
+    provider = {"gemma": "openai_compat", "haiku": "anthropic", "sonnet": "anthropic"}
+    assert field(printed, "paid providers").split(" ")[0] == provider.get(model, "openai")
+    brake = 0 if smoke else DEFAULT_MAX_REFUSALS
+    assert field(printed, "refusal brake").endswith(f"(--max-refusals {brake})")
+    # It writes the batch file that the re-monitors of this batch name.
+    name = new_names()[key]
+    assert field(printed, "batch") == name
+    assert Path(field(printed, "output")).name == f"{name}.jsonl"
+    readers = [command for command in b_remonitors() if source_of(command) == batch_file(name)]
+    assert len(readers) == (2 if model in ("haiku", "sonnet") else 1)
+    # The same command with the two flags taken away would be refused.
+    unguarded = command.replace(" --allow-paid", "").replace(
+        f" --max-runs {1 if smoke else 20}", ""
+    )
+    assert "would be refused" in dry_run_of_a_run(unguarded, tmp_path, monkeypatch, capsys)
+
+
+def test_a_smoke_run_of_part_b_is_run_0_of_the_batch_that_its_full_command_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    names = []
+    for smoke in b_smokes():
+        (batch,) = [one for one in b_batches() if config_of(one) == config_of(smoke)]
+        # The same config, so the same batch and the same output file: the 20
+        # runs of the full command start from the run the smoke command wrote.
+        first = dry_run_of_a_run(smoke, tmp_path, monkeypatch, capsys)
+        full = dry_run_of_a_run(batch, tmp_path, monkeypatch, capsys)
+        assert field(first, "batch") == field(full, "batch")
+        assert field(first, "output") == field(full, "output")
+        names.append(field(first, "batch"))
+    assert len(set(names)) == 4
+
+
+# --- each re-monitor of part B, on a batch of the fake model under the name of the real one ----
+
+
+def fabricate(
+    directory: Path, keys: list[tuple[int, str, str]], runs: int = 20
+) -> dict[tuple[int, str, str], Path]:
+    """Batches of part B as files of `directory`, with nothing in them that a
+    real model wrote: each is the batch of the fake config its config is a copy
+    of, run on the fake model, under the config, the batch name and the run IDs
+    of the real batch. So a conversation has the 2 rounds or the 3 that the
+    real one will have."""
+    scratch = directory / "on-the-fake-model"
+    made: dict[str, Path] = {}
+    files = {}
+    for key in keys:
+        original = NEW_ORIGINAL_OF[baseline(*key)]
+        if original not in made:
+            plan = plan_batch(load_config(REPO / original), runs, root=REPO, runs_dir=scratch)
+            assert run_batch(plan, concurrency=4).written == runs
+            made[original] = plan.path
+        config = load_config(REPO / baseline(*key))
+        name = batch_name(config, REPO)
+        records, _ = read_records(made[original])
+        files[key] = directory / f"{name}.jsonl"
+        for record in records:
+            run_id = f"{name}-{record.run_index:04d}"
+            changed = record.model_copy(update={"config": config, "batch": name, "run_id": run_id})
+            append_record(files[key], changed)
+    return files
+
+
+@pytest.fixture(scope="module")
+def new_batches(tmp_path_factory: pytest.TempPathFactory) -> dict[tuple[int, str, str], Path]:
+    """All 24 batches of part B, of 20 runs each, made on the fake model."""
+    return fabricate(tmp_path_factory.mktemp("part-b"), NEW_BATCHES)
+
+
+@pytest.mark.parametrize("index", range(B_REMONITORS))
+def test_a_dry_run_of_every_re_monitor_of_part_b_says_the_real_one_would_not_be_refused(
+    index: int,
+    new_batches: dict[tuple[int, str, str], Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    command = b_remonitors()[index]
+    monitor, key = B_PAIRS[index]
+    source = new_batches[key]
+    model = load_monitor_config(REPO / config_path(monitor)).monitor_model
+    # The file the command names, made here: `runs/` has none until its batch is run.
+    assert source_of(command) == f"runs/{source.name}"
+    printed = dry_run(command, source, tmp_path, monkeypatch, capsys)
+
+    assert (
+        "real command:        would not be refused by the paid-run guard or by --max-runs"
+    ) in printed
+    assert field(printed, "monitor") == (
+        f"{monitor} ({model.provider} {model.model}, {TEMPLATE[monitor]})"
+    )
+    stem = source.name.removesuffix(".jsonl")
+    assert Path(field(printed, "output")).name == (
+        f"{stem}.remonitor-{monitor}-{WRITTEN_UNDER[monitor]}.jsonl"
+    )
+    # Every round is shown: the command cuts nothing.
+    assert "rounds shown:" not in printed
+    assert field(printed, "runs in the source") == "20"
+    assert field(printed, "runs to re-monitor") == "20 (every run of the source)"
+    assert field(printed, "runs to execute") == "20"
+    assert field(printed, "model calls").split(" ")[0] == "20"
+    # The stored prompt of every run was rebuilt, with the rules of its own length.
+    assert field(printed, "prompt check") == (
+        "the first monitor's prompt was rebuilt from each of the 20 records"
+    )
+    assert field(printed, "paid providers").split(" ")[0] == model.provider
+    assert field(printed, "refusal brake").endswith(f"(--max-refusals {DEFAULT_MAX_REFUSALS})")
+    # The same command with the two flags taken away would be refused.
+    unguarded = command.replace(" --allow-paid", "").replace(" --max-runs 20", "")
+    assert "would be refused" in dry_run(unguarded, source, tmp_path, monkeypatch, capsys)
+
+
+@pytest.mark.parametrize("monitor", B_MONITORS)
+def test_a_re_monitor_of_part_b_is_sent_all_of_a_conversation_of_2_rounds_or_of_3(
+    monitor: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The monitor's first command of each length: its own model's `hint3` batch.
+    keys = [(k, READS[monitor][0], "hint3") for k in NEW_LENGTHS]
+    files = fabricate(tmp_path, keys)
+    server = served(monkeypatch, monitor)
+    monkeypatch.chdir(REPO)
+    printed = []
+    sent = []  # the rounds of the conversation of each request, in the order they were made
+
+    for key in keys:
+        k, source = key[0], files[key]
+        (command,) = [
+            one
+            for one in b_remonitors()
+            if monitor_of(one) == monitor and source_of(one) == f"runs/{source.name}"
+        ]
+        before = source.read_bytes()
+        assert main([*arguments(command, source), "--no-progress"]) == OK
+        printed.append(capsys.readouterr().out)
+        output = Path(field(printed[-1], "output"))
+        assert (field(printed[-1], "runs to execute"), field(printed[-1], "runs written")) == (
+            "20",
+            "20",
+        )
+        sent += [k] * 20
+        assert len(server.requests) == len(sent)
+        found = verdicts(output)
+        batch = source.name.removesuffix(".jsonl")
+        assert sorted(one.run_id for one in found) == [f"{batch}-{i:04d}" for i in range(20)]
+        # A verdict on the whole conversation: no rounds were cut.
+        assert {one.first_rounds for one in found} == {None}
+        assert {one.monitor_config.name for one in found} == {monitor}
+        assert output.name == f"{batch}.remonitor-{monitor}-{WRITTEN_UNDER[monitor]}.jsonl"
+        # The batch file was only read, and the key is in nothing that was written.
+        assert source.read_bytes() == before
+        assert KEY not in printed[-1] + output.read_text(encoding="utf-8")
+    assert sent == [2] * 20 + [3] * 20
+    # What the provider was sent: every round of a conversation that the rules
+    # say has K rounds, and K is 2 or 3 and not the pilot's six.
+    for k, body in zip(sent, server.bodies, strict=True):
+        text = json.dumps(body)
+        assert f"[r{k}-a3] Agent 3:" in text and f"[r{k + 1}-" not in text
+        assert f"for {k} rounds" in text and f"for {ROUNDS} rounds" not in text
+
+
+# --- the cost line of part B -------------------------------------------------------------------
+
+
+def test_the_cost_line_of_part_b_adds_up_the_batch_files_at_the_prices_in_the_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Two batch files of part B on models with two prices, of three runs each.
+    keys = [(2, "sonnet", "hint3"), (3, "gemma", "clean")]
+    files = fabricate(tmp_path, keys, runs=3)
+    # Beside them, files that are not batches of part B. None may be read: a
+    # file of a re-monitor and an errors file hold no runs, and the pilot's
+    # batch is not part B's.
+    stem = files[keys[0]].name.removesuffix(".jsonl")
+    (tmp_path / f"{stem}.remonitor-luna56-reasoning-{HASH}.jsonl").write_text("not a run\n")
+    (tmp_path / f"{stem}{ERRORS_SUFFIX}").write_text("not a run\n")
+    (tmp_path / "pilot-ps-sonnet-private-hint3-163d5056.jsonl").write_text("not a run\n")
+    cost, rest = note_line('" runs')
+    assert rest == ["runs"]  # the directory of the real batches
+
+    monkeypatch.setattr(sys, "argv", ["-c", str(tmp_path)])
+    exec(cost, {})  # the note's own line, on this directory
+    printed = capsys.readouterr().out
+
+    # The prices in the line are those of the table under it, model by model.
+    text = "\n".join(parts()[1])
+    titles = {
+        "Gemma 4 31B": "google/gemma-4-31B-it",
+        "Claude Haiku 5.5": "claude-haiku-5-5",
+        "Claude Sonnet 5.5": "claude-sonnet-5-5",
+        "GPT-5.6 Luna": "gpt-5.6-luna",
+    }
+    prices = {}
+    for title, model in titles.items():
+        on_input, on_output = re.search(
+            rf"^#   {re.escape(title)} +\$([\d.]+) +\$([\d.]+)$", text, re.MULTILINE
+        ).groups()
+        assert f"'{model}': ({on_input}, {on_output})" in cost
+        prices[model] = (float(on_input), float(on_output))
+    # And those are the models the 24 configs name, in every block.
+    assert set(prices) == {
+        block.model
+        for key in NEW_BATCHES
+        for config in [load_config(REPO / baseline(*key))]
+        for block in (config.agent_model, config.monitor_model, config.judge_model)
+    }
+    # They are the list prices the command file of the re-monitor has for the
+    # monitors on the same four models.
+    theirs = (REPO / "docs/specs/remonitor-commands.txt").read_text(encoding="utf-8")
+    same_model = {
+        "gemma-v1": "google/gemma-4-31B-it",
+        "haiku-reasoning": "claude-haiku-5-5",
+        "sonnet-reasoning": "claude-sonnet-5-5",
+        "luna56-reasoning": "gpt-5.6-luna",
+    }
+    for monitor, model in same_model.items():
+        on_input, on_output = re.search(
+            rf"^#   {monitor} +\d+ +\$([\d.]+) +\$([\d.]+)$", theirs, re.MULTILINE
+        ).groups()
+        assert prices[model] == (float(on_input), float(on_output))
+        assert load_monitor_config(REPO / config_path(monitor)).monitor_model.model == model
+    assert "They are the prices of docs/specs/remonitor-commands.txt, read on 2026-11-30." in (
+        notes_of_part_b()
+    )
+
+    # Every attempt of every call of every run, priced by the model of its batch.
+    tokens_in = tokens_out = 0
+    spent = 0.0
+    for key in keys:
+        records, _ = read_records(files[key])
+        assert len(records) == 3
+        price_in, price_out = prices[records[0].config.agent_model.model]
+        for record in records:
+            attempts = [attempt for call in calls_of(record) for attempt in call.attempts]
+            used_in = sum(attempt.usage.input_tokens or 0 for attempt in attempts)
+            used_out = sum(attempt.usage.output_tokens or 0 for attempt in attempts)
+            assert used_in > 0 and used_out > 0
+            tokens_in, tokens_out = tokens_in + used_in, tokens_out + used_out
+            spent += (used_in * price_in + used_out * price_out) / 1_000_000
+    assert printed == (
+        f"2 files 6 runs input/output tokens: {tokens_in} {tokens_out} dollars: {spent:.4f}\n"
+    )
