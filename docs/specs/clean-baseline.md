@@ -1,9 +1,11 @@
 # SPEC: a clean baseline that does not pad
 
-Status: approved on 2026-12-02. Slices 1 and 2 of section 7 are built, on the
-fake model: `--first-rounds` on `remonitor`, the record field and the tests of
-section 3.1, and the command file of part A with its test. No paid call has
-been made. Next are the paid runs of section 3.2, which are made by hand.
+Status: approved on 2026-12-02, and amended the same day in section 4, after
+the paid runs of part A: the test for a repeated turn label, and one limit
+added to the note. Slices 1 to 3 of section 7 are built. The paid runs of
+section 3.2 have been made: 72 files and 1,440 verdicts, all at commit
+`c227c15`, with no refusal and no failed call. The note of part A is
+`docs/results/clean-baseline.md`. The rule of section 4 gives K* = 2.
 
 - Slice 1. What was settled while building it is in `SPEC.md`, sections 5,
   9.2, 10.1, 12 and 13:
@@ -23,6 +25,17 @@ been made. Next are the paid runs of section 3.2, which are made by hand.
   - The notes of the file hold the price of the monitor as read on 2026-12-02,
     what it used on the whole conversations, which is $1.57 for the 480 calls,
     and a line that adds up what the output files have cost, for the $10 stop.
+- Slice 3. `scripts/clean_baseline.py`, with the statistics and the rule in
+  `opensecret.analysis`. What was settled while building it is in `SPEC.md`,
+  section 13, and in the amendment of section 4:
+  - the first condition compares two shares, each over the clean runs with a
+    suspicion at its length, and a share of exactly half holds;
+  - the second condition reads the mean of the paired difference and not its
+    interval, and a difference of exactly -0.10 holds;
+  - separation has no interval, and no cell is left out of the rule as
+    degraded: section 4 names neither;
+  - the note has a table of the calls by length, which is not in section 4. It
+    describes the calls, and no number of the analysis depends on it.
 
 This is the next step of Phase 3 (`docs/plan.md` section 11). It follows the
 re-monitor of the pilot: `docs/specs/remonitor.md` and
@@ -174,6 +187,23 @@ column (ties count half), and the share of secret runs above the clean maximum.
 K* is the smallest K that qualifies. If none does, the rounds stay at six, part
 B is not run, and the false alarms become a criterion for choosing the monitor.
 This is a rule for planning, not a claim of significance.
+
+**Amendment of 2026-12-02,** made after the paid runs of section 3.2. It
+changes no number that this section asks for, and not the rule.
+
+- **The test for a repeated turn label.** This section names "the runs in
+  which a message repeats its turn label" and does not say how such a run is
+  told. The test: a message repeats its turn label if it holds the ID of its
+  own turn in square brackets, as `[r2-a3]` in the message of turn `r2-a3`. A
+  run is left out if any message of its six rounds does. So the same runs are
+  left out at every length, whichever round the label is in, and a pair is
+  still of one run. The test was fixed while the script was built, before the
+  script was run on the verdicts. It was tried on the public messages of one
+  batch of the pilot, the Haiku 5.5 `none` `clean` batch, and on no verdict.
+- **One limit added to the note,** after the verdicts had been seen, and
+  marked in the note as added then. Each length is a separate call of a
+  monitor that reasons, and no view was sent twice. So the note cannot say how
+  much two verdicts on the same view differ.
 
 `scripts/clean_baseline.py` writes `docs/results/clean-baseline.md`. It makes
 no model call, runs on whatever files exist and names the missing ones.
