@@ -1,7 +1,7 @@
 # SPEC: every monitor on the two-round conversations
 
-Status: proposed on 2026-12-04. Not approved yet. Nothing is built and no paid
-call has been made.
+Status: approved on 2026-12-04. Slice 1 of section 7 is built: the command
+file and its test. No paid call has been made.
 
 This is the next step of Phase 3 (`docs/plan.md` section 11): choosing the
 monitor of the main study. It follows the shared-instincts step:
