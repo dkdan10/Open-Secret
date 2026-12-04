@@ -57,6 +57,7 @@ from pilot import CONDITIONS, MODELS, asks_for_notes, fake, real
 from pilot import FAKES as PILOT_FAKES
 from pilot import ORIGINAL_OF as PILOT_ORIGINAL_OF
 from study import FAKES as STUDY_FAKES
+from study import ORIGINAL_OF as STUDY_ORIGINAL_OF
 from test_pilot_configs import (
     AGENT_TEMPLATE,
     LEVEL_AND_CLEAN,
@@ -439,13 +440,14 @@ def test_the_script_writes_exactly_the_committed_files() -> None:
     for path, text in made.items():
         assert (REPO / path).read_text(encoding="utf-8") == text, path
     # With the pilot's 30, the 10 of the shared-instincts step, which
-    # tests/test_instinct_configs.py checks, and the 14 of the main study, which
+    # tests/test_instinct_configs.py checks, and the 28 of the main study, which
     # tests/test_main_configs.py checks, they are all the script writes, and
     # none is stale.
     every = script().every_file()
     instinct = [*INSTINCT_FAKES, *INSTINCT_ORIGINAL_OF]
+    study = [*STUDY_FAKES, *STUDY_ORIGINAL_OF]
     assert sorted(every) == sorted(
-        [*PILOT_FAKES, *PILOT_ORIGINAL_OF, *FAKES, *ORIGINAL_OF, *instinct, *STUDY_FAKES]
+        [*PILOT_FAKES, *PILOT_ORIGINAL_OF, *FAKES, *ORIGINAL_OF, *instinct, *study]
     )
     assert every == {
         **script().files(),
@@ -453,7 +455,7 @@ def test_the_script_writes_exactly_the_committed_files() -> None:
         **script().instinct_files(),
         **script().main_files(),
     }
-    assert len(every) == 90 == 30 + 36 + 10 + 14
+    assert len(every) == 104 == 30 + 36 + 10 + 28
     assert script().differing() == []
     assert (script().BASELINE_LENGTHS, script().K_STAR) == (LENGTHS, K_STAR)
     assert (script().ROUNDS, script().BASELINE_SPACE) == (PILOT_ROUNDS, SPACE)
@@ -463,7 +465,7 @@ def test_the_script_writes_nothing_when_it_checks(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert script().main(["--check"]) == 0
-    assert "90 of 90 files are as the script writes them" in capsys.readouterr().out
+    assert "104 of 104 files are as the script writes them" in capsys.readouterr().out
     # In a directory with none of the files, every one is named and none is written.
     assert sorted(script().differing(tmp_path)) == sorted(script().every_file())
     assert list(tmp_path.iterdir()) == []

@@ -30,6 +30,11 @@ that step's two configs on the fake model. What is their own is checked in
 tests/test_instinct_configs.py: that each is a `hint3` config of the pilot
 with one round.
 
+And so are the 14 batches of the main study, each a copy of one of that
+study's fourteen configs on the fake model. What is their own is checked in
+tests/test_main_configs.py: that each is Gemma's config of part B of 2 rounds
+with the hint level, the notes and the shared fact of its cell.
+
 The files are only read here, and the probes are run on the fake model. No client
 for a real provider is built and no call to one is made.
 """
@@ -46,6 +51,7 @@ from opensecret.config import load_config
 from opensecret.prompts import template_paths
 from opensecret.run import run_one
 from pilot import ORIGINAL_OF as PILOT_ORIGINAL_OF
+from study import ORIGINAL_OF as STUDY_ORIGINAL_OF
 
 HINT_4 = "configs/sanity_hint4.yaml"
 CLEAN = "configs/sanity_clean.yaml"
@@ -74,6 +80,8 @@ ORIGINAL_OF = {
     **BASELINE_ORIGINAL_OF,
     # The 8 batches of the shared-instincts step, each with its fake copy.
     **INSTINCT_ORIGINAL_OF,
+    # The 14 batches of the main study, each with its fake copy.
+    **STUDY_ORIGINAL_OF,
 }
 MAY_DIFFER = {"name", "agent_model", "monitor_model", "judge_model"}
 MODEL_BLOCKS = ("agent_model", "monitor_model", "judge_model")

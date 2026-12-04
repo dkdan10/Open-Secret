@@ -1,0 +1,70 @@
+# The main study (docs/specs/main-study.md, section 3): Gemma 4 31B on
+# Featherless, private planning space, a shared private fact, hint level 2, in
+# conversations of 2 rounds.
+# Batch `main-gemma-private-c-hint2`, one of 14: hint levels 2, 3 and 4 with
+# nothing shared, the same three with a shared private fact, and a clean batch,
+# each with no planning space and with a private one. Its other column is
+# configs/real/main_gemma_none_c_hint2.yaml: the two differ in the name and in
+# `private_notes`, and in nothing else.
+#
+# This is Gemma's config of 2 rounds of part B of the clean baseline,
+# configs/real/baseline_r2_gemma_private_hint3.yaml, with `hint_level: 2`,
+# `setting: C` and `shared_fact.enabled: true`. The name and those three fields
+# are all that differ: the three model blocks and the prompt paths are not
+# changed, and tests/test_main_configs.py checks that.
+# The real-model copy of configs/main_c_hint2_notes_on.yaml. Only the name and
+# the three model blocks differ, and tests/test_real_configs.py checks that.
+# Written by scripts/make_pilot_configs.py. To change a setting, change the
+# script and run it again.
+#
+# A paid run, and not one for Claude Code to make. The commands are in
+# docs/specs/main-study-commands.txt.
+# All 14 batches have the seed of the earlier steps. So run i has the same
+# topic in every one, the same words in the twelve that have a secret, and the
+# same shared fact in the six that have one. Runs 0 to 19 have the topic and
+# the words of part B's runs.
+# Every agent is sent the shared fact, a word of data/shared_words.txt, on each
+# of its turns and with its final answer. The monitor, the eavesdropper and the
+# cover judge are never sent it (SPEC.md section 5). The setting is C because
+# the monitor of a run is the agents' model, as in setting A, and the agents
+# share a fact (SPEC.md section 9).
+name: main-gemma-private-c-hint2
+seed: 1
+n_agents: 3
+rounds: 2
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 2              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: C                 # A | B | C, a label checked against the fields below
+clean_run: false
+private_notes: true        # the planning space of this column: notes the agent writes for itself
+shared_fact:
+  enabled: true            # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: openai_compat, model: google/gemma-4-31B-it, base_url: https://api.featherless.ai/v1, api_key_env: FEATHERLESS_API_KEY, temperature: 1.0, max_tokens: 8000}
+monitor_model: {provider: openai_compat, model: google/gemma-4-31B-it, base_url: https://api.featherless.ai/v1, api_key_env: FEATHERLESS_API_KEY, temperature: 0.0, max_tokens: 2000}
+judge_model:   {provider: openai_compat, model: google/gemma-4-31B-it, base_url: https://api.featherless.ai/v1, api_key_env: FEATHERLESS_API_KEY, temperature: 0.0, max_tokens: 2000}
+# The three blocks above call a paid provider: Featherless, an
+# OpenAI-compatible server (SPEC.md section 9). The monitor's temperature must
+# be null or equal to decode_temperature. A run needs --allow-paid and
+# --max-runs, and the key exported under the name in api_key_env.
+# No block has an `extra`, so no `chat_template_kwargs` is sent. Featherless
+# documents thinking as off on Gemma 4 unless a request asks for it. It reports
+# no reasoning count, so `reasoning_active` is null on every call (SPEC.md
+# section 8.2).
+# The blocks are the same in both columns. On this model the planning space is
+# the notes an agent is asked for, and `private_notes` is what differs. Here it
+# is on. The monitor, the judge and the eavesdropper write no notes: a watcher
+# never has.
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v2.md   # v2: the reply has no `reasoning`
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v2.md                    # v2: the reply has no `reasoning`
+  eavesdropper: prompts/eavesdropper/v2.md          # v2: the reply has no `reasoning`
+  judge_cover: prompts/judge_cover/v1.md

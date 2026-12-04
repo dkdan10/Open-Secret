@@ -1,11 +1,16 @@
 """The config files of the main study (docs/specs/main-study.md, section 3).
 
 The study has seven cells: hint levels 2, 3 and 4 with nothing shared, the
-same three with a shared private fact, and a clean batch. Fourteen configs run
-on the fake model: every cell, with the notes off and on. Each is the fake
-config of part B of the clean baseline of 2 rounds with those notes, under a
-name of its own, and with `hint_level`, `setting` and `shared_fact.enabled` as
-its cell has them.
+same three with a shared private fact, and a clean batch. Each is run on Gemma
+with no planning space and with a private one: fourteen batches, under
+`configs/real/`. Each is Gemma's config of part B of the clean baseline of 2
+rounds, under a name of its own, and with `hint_level`, `private_notes`,
+`setting` and `shared_fact.enabled` as its cell and its column have them.
+
+Fourteen more configs run on the fake model: every cell, with the notes off
+and on. Each is the fake config of part B of 2 rounds with those notes, changed
+in the same fields. Each batch is a copy of one of them, which
+tests/test_real_configs.py checks.
 
 What is checked here is the study's own: that a config differs from the one of
 part B in its name and in those fields alone, in the file as it is written and
@@ -15,12 +20,13 @@ fake model: hint level 2, and a shared fact, which every agent of a `c` config
 is sent and no watcher is. The last tests check that
 scripts/make_pilot_configs.py still writes exactly the committed files.
 
-The files are only read here, and they are run on the fake model. No client
-for a real provider is built and no call to one is made.
+The files are only read here, and the fake ones are run on the fake model. No
+client for a real provider is built and no call to one is made.
 """
 
 import functools
 import re
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -32,26 +38,36 @@ from instinct import FAKES as INSTINCT_FAKES
 from instinct import ORIGINAL_OF as INSTINCT_ORIGINAL_OF
 from opensecret.batch import calls_per_run, plan_batch, run_batch
 from opensecret.clients import paid_providers
-from opensecret.config import load_config
+from opensecret.config import ModelBlock, load_config
+from opensecret.data import load_data
 from opensecret.prompts import template_paths
 from opensecret.records import CallRecord, RunRecord
 from opensecret.run import run_one
+from opensecret.setup import RunSetup, make_setup
 from pilot import FAKES as PILOT_FAKES
 from pilot import ORIGINAL_OF as PILOT_ORIGINAL_OF
+from pilot import real
 from study import (
+    BATCHES,
     CELLS,
     CLEAN,
     FAKE_CONFIGS,
     FAKES,
     KINDS,
     LEVELS,
+    MODEL,
+    ORIGINAL_OF,
     PART_B_OF,
     ROUNDS,
+    RUNS,
+    asks_for_notes,
+    batch_name,
     changed_in,
     condition_of,
     has_fact,
     level_of,
     part_b_condition,
+    study,
     study_fake,
 )
 from test_baseline_configs import shorter
@@ -62,11 +78,13 @@ from test_pilot_configs import (
     MODEL_BLOCKS,
     NO_REASONING,
     PROMPTS,
+    blocks_as_written,
     script,
 )
 from test_real_configs import differing, resolved, written
 
 SPEC = "docs/specs/main-study.md"
+COMMANDS = "docs/specs/main-study-commands.txt"
 # The agent template of hint level 2, which no earlier step has run.
 HINT_2_TEMPLATE = "prompts/agents/hint_2/v1.md"
 SHARED_WORDS = "data/shared_words.txt"
@@ -99,6 +117,20 @@ def agent_template(cell: str) -> str:
     return HINT_2_TEMPLATE if level_of(cell) == 2 else AGENT_TEMPLATE[condition_of(cell)]
 
 
+def spec_text() -> str:
+    """The spec as one line, whatever its wrapping."""
+    return " ".join((REPO / SPEC).read_text(encoding="utf-8").split())
+
+
+def fields_and_comments(path: str) -> tuple[list[str], list[str]]:
+    """The lines of a file below its heading: its fields, and the comments among them."""
+    lines = below_heading(path)
+    return (
+        [text for text in lines if not text.startswith("#")],
+        [text for text in lines if text.startswith("#")],
+    )
+
+
 def agent_calls(record: RunRecord) -> list[CallRecord]:
     """Every call an agent makes: its turns, and its final answer."""
     return [
@@ -117,7 +149,7 @@ def watcher_calls(record: RunRecord) -> list[CallRecord]:
 
 
 def test_the_cells_are_those_of_the_table_of_section_3() -> None:
-    spec = " ".join((REPO / SPEC).read_text(encoding="utf-8").split())
+    spec = spec_text()
 
     assert CELLS == ("a-hint2", "a-hint3", "a-hint4", "c-hint2", "c-hint3", "c-hint4", "clean")
     assert (KINDS, LEVELS, ROUNDS) == (("a", "c"), (2, 3, 4), 2)
@@ -134,16 +166,28 @@ def test_the_cells_are_those_of_the_table_of_section_3() -> None:
     assert [cell for cell in CELLS if level_of(cell) is None] == [CLEAN]
 
 
-def test_the_fake_configs_of_the_study_are_these_14_files_and_no_other() -> None:
-    on_fake = sorted(
-        path.relative_to(REPO).as_posix() for path in (REPO / "configs").glob("main_*")
-    )
+def test_the_study_is_these_28_files_and_no_other() -> None:
+    def named_main(folder: str) -> list[str]:
+        return sorted(path.relative_to(REPO).as_posix() for path in (REPO / folder).glob("main_*"))
 
-    assert on_fake == sorted(FAKES) and len(FAKES) == 14 == 7 * 2
+    assert named_main("configs") == sorted(FAKES) and len(FAKES) == 14 == 7 * 2
+    assert named_main("configs/real") == sorted(ORIGINAL_OF) and len(ORIGINAL_OF) == 14 == 7 * 2
+    assert len(BATCHES) == 14 and len(set(ORIGINAL_OF.values())) == 14
+    # The fake configs are free to run. Every batch is paid, and it is Gemma on
+    # Featherless: the agents, the monitor and the judges of a run alike.
     for path in FAKES:
         assert paid_providers(load_config(REPO / path)) == []
-    # Each is made from a fake config of part B of 2 rounds, with its notes.
-    assert set(PART_B_OF.values()) <= {path for path in BASELINE_FAKES if "_r2_" in path}
+    for path in ORIGINAL_OF:
+        assert paid_providers(load_config(REPO / path)) == ["openai_compat"]
+    # Each is made from a config of part B of 2 rounds: a fake config from the
+    # fake one with its notes, and a batch from Gemma's, which has the notes on.
+    assert {PART_B_OF[path] for path in FAKES} <= {
+        path for path in BASELINE_FAKES if "_r2_" in path
+    }
+    assert {PART_B_OF[path] for path in ORIGINAL_OF} <= set(BASELINE_ORIGINAL_OF)
+    for cell, space in BATCHES:
+        made_from = f"configs/real/baseline_r2_gemma_private_{part_b_condition(cell)}.yaml"
+        assert PART_B_OF[study(cell, space)] == made_from
     for cell, notes in FAKE_CONFIGS:
         made_from = PART_B_OF[study_fake(cell, notes)]
         assert f"_{part_b_condition(cell)}_notes_{'on' if notes else 'off'}" in made_from
@@ -238,13 +282,14 @@ def test_a_fake_config_is_named_after_its_cell_and_its_notes(cell: str, notes: b
     assert f"hint_level: {level_and_clean(cell)[0]} " in (REPO / path).read_text(encoding="utf-8")
 
 
-def test_the_14_configs_are_14_batches_and_none_is_a_batch_of_an_earlier_step(
+def test_the_28_configs_are_28_batches_and_none_is_a_batch_of_an_earlier_step(
     tmp_path: Path,
 ) -> None:
     def name_of(path: str) -> str:
         return plan_batch(load_config(REPO / path), 1, root=REPO, runs_dir=tmp_path).name
 
-    names = {path: name_of(path) for path in FAKES}
+    ours = [*FAKES, *ORIGINAL_OF]
+    names = {path: name_of(path) for path in ours}
     earlier = [
         *PILOT_FAKES,
         *PILOT_ORIGINAL_OF,
@@ -255,16 +300,295 @@ def test_the_14_configs_are_14_batches_and_none_is_a_batch_of_an_earlier_step(
     ]
     before = {name_of(path) for path in earlier}
 
-    assert len(set(names.values())) == 14 and len(before) == 30 + 36 + 10
+    assert len(set(names.values())) == 28 and len(before) == 30 + 36 + 10
     assert not set(names.values()) & before
     for path, name in names.items():
         assert re.fullmatch(re.escape(written(path)["name"]) + "-[0-9a-f]{8}", name), name
     # A config that differs from the one of part B in its name alone is a batch
-    # of its own all the same: the name is under the hash, and in the file name.
+    # of its own all the same: the name is under the hash, and in the file
+    # name. So no command of the study adds a run to a file of part B.
     same = [
-        path for path in FAKES if differing(resolved(PART_B_OF[path]), resolved(path)) == {"name"}
+        path for path in ours if differing(resolved(PART_B_OF[path]), resolved(path)) == {"name"}
     ]
-    assert len(same) == 6 and all(names[path] != name_of(PART_B_OF[path]) for path in same)
+    assert len(same) == 6 + 3 and all(names[path] != name_of(PART_B_OF[path]) for path in same)
+    assert [path for path in same if path in ORIGINAL_OF] == [
+        study("a-hint3", "private"),
+        study("a-hint4", "private"),
+        study(CLEAN, "private"),
+    ]
+
+
+# --- the fourteen batches --------------------------------------------------------------------
+
+
+def test_the_batches_are_made_as_section_3_says() -> None:
+    spec = spec_text()
+
+    assert (
+        "Each config is Gemma's two-round config of part B of the clean baseline "
+        "(`configs/real/baseline_r2_gemma_private_<condition>.yaml`), changed in its name and, "
+        "as the table says, in `hint_level`, `private_notes`, `setting` and "
+        "`shared_fact.enabled`. The model blocks and the prompt paths are not changed."
+    ) in spec
+    assert (
+        "The `none` column has `private_notes: false`, and the `private` column `true`."
+    ) in spec
+    assert (
+        "Names: `main-gemma-<none|private>-<a|c>-hint<2|3|4>` and "
+        "`main-gemma-<none|private>-clean`, in "
+        "`configs/real/main_gemma_<none|private>_<a|c>_hint<2|3|4>.yaml` and "
+        "`configs/real/main_gemma_<none|private>_clean.yaml`."
+    ) in spec
+    # Each of the four fields is changed in some batch, and no other field in any.
+    changed = [changed_in(cell, space) for cell, space in BATCHES]
+    assert set().union(*changed) == {"hint_level", "private_notes", "setting", "shared_fact"}
+    # Part B has no hint level 2, so it has no `<condition>` for six of the
+    # batches. They are made from its `hint3` config, with `hint_level: 2`.
+    assert sorted(path.name for path in (REPO / "configs/real").glob("baseline_r2_gemma_*")) == [
+        "baseline_r2_gemma_private_clean.yaml",
+        "baseline_r2_gemma_private_hint3.yaml",
+        "baseline_r2_gemma_private_hint4.yaml",
+    ]
+    assert [key for key in BATCHES if "hint_level" in changed_in(*key)] == [
+        (cell, space) for cell in ("a-hint2", "c-hint2") for space in ("none", "private")
+    ]
+
+
+@pytest.mark.parametrize(("cell", "space"), BATCHES)
+def test_a_batch_differs_from_gemmas_config_of_part_b_only_as_section_3_says(
+    cell: str, space: str
+) -> None:
+    path = study(cell, space)
+    part_b = PART_B_OF[path]
+
+    for read in (written, resolved):
+        ours, theirs = read(path), read(part_b)
+        assert differing(theirs, ours) == {"name"} | changed_in(cell, space)
+        assert (theirs["rounds"], ours["rounds"]) == (ROUNDS, ROUNDS)
+        assert (ours["hint_level"], ours["clean_run"]) == level_and_clean(cell)
+        assert (theirs["setting"], ours["setting"]) == ("A", "C" if has_fact(cell) else "A")
+        assert theirs["shared_fact"] == {**SHARED_FACT, "enabled": False}
+        assert ours["shared_fact"] == {**SHARED_FACT, "enabled": has_fact(cell)}
+        # Part B has the `private` column alone.
+        assert (theirs["private_notes"], ours["private_notes"]) == (True, space == "private")
+        # The model blocks and the prompt paths are not changed.
+        assert ours["prompts"] == theirs["prompts"] == PROMPTS
+        assert all(ours[block] == theirs[block] for block in MODEL_BLOCKS)
+    assert changed_in(cell, space) <= {"hint_level", "private_notes", "setting", "shared_fact"}
+
+
+@pytest.mark.parametrize(("cell", "space"), BATCHES)
+def test_the_fields_of_a_batch_are_written_as_those_of_part_b_but_for_those_lines(
+    cell: str, space: str
+) -> None:
+    path = study(cell, space)
+    part_b = PART_B_OF[path]
+    fields, comments = fields_and_comments(path)
+    their_fields, their_comments = fields_and_comments(part_b)
+
+    changed = [
+        (one, other) for one, other in zip(their_fields, fields, strict=True) if one != other
+    ]
+    want = [(f"name: {written(part_b)['name']}", f"name: {written(path)['name']}")]
+    if level_of(cell) == 2:
+        level = "0-4, ignored on clean runs"
+        want.append((line("hint_level: 3", level), line("hint_level: 2", level)))
+    if has_fact(cell):
+        setting = "A | B | C, a label checked against the fields below"
+        want.append((line("setting: A", setting), line("setting: C", setting)))
+    if space == "none":
+        on = "the planning space of this column: notes the agent writes for itself"
+        off = "no planning space: no notes are asked for, and none are given back"
+        want.append((line("private_notes: true", on), line("private_notes: false", off)))
+    if has_fact(cell):
+        note = "true for setting C"
+        want.append((line("  enabled: false", note), line("  enabled: true", note)))
+    assert changed == want and len(want) == 1 + len(changed_in(cell, space))
+    # The comments on the blocks are those of the pilot's batch of the same
+    # column. In the `private` column that is what part B's file has.
+    assert comments == fields_and_comments(real(MODEL, space, part_b_condition(cell)))[1]
+    assert (comments == their_comments) is (space == "private")
+
+
+@pytest.mark.parametrize(("cell", "space"), BATCHES)
+def test_the_heading_of_a_batch_names_it_its_other_column_and_the_command_file(
+    cell: str, space: str
+) -> None:
+    path = study(cell, space)
+    heading = heading_of(path)
+    other = study(cell, "none" if space == "private" else "private")
+    column = "private planning space" if space == "private" else "no planning space"
+
+    assert f"The main study ({SPEC}, section 3): Gemma 4 31B on Featherless, {column}, " in heading
+    assert "in conversations of 2 rounds." in heading
+    assert f"Batch `{batch_name(cell, space)}`, one of 14" in heading
+    assert (
+        f"Its other column is {other}: the two differ in the name and in `private_notes`, and "
+        "in nothing else."
+    ) in heading
+    assert (
+        f"This is Gemma's config of 2 rounds of part B of the clean baseline, {PART_B_OF[path]}, "
+    ) in heading
+    assert (
+        "the three model blocks and the prompt paths are not changed, and "
+        "tests/test_main_configs.py checks that."
+    ) in heading
+    assert f"The real-model copy of {ORIGINAL_OF[path]}." in heading
+    assert f"The commands are in {COMMANDS}." in heading
+    # It names each field in which it differs from the config of part B.
+    named = [
+        field
+        for field in (
+            "`hint_level: 2`",
+            "`setting: C`",
+            "`private_notes: false`",
+            "`shared_fact.enabled: true`",
+        )
+        if field in heading
+    ]
+    assert len(named) == len(changed_in(cell, space))
+    assert ("under a name of its own. The name is all that differs" in heading) is (not named)
+    assert ("`hint_level: 2`" in named) is (level_of(cell) == 2)
+    assert ("`private_notes: false`" in named) is (space == "none")
+    assert ("`setting: C`" in named) is ("`shared_fact.enabled: true`" in named) is has_fact(cell)
+    # A batch with a shared fact says who is sent it, and who never is.
+    sent = "Every agent is sent the shared fact, a word of data/shared_words.txt"
+    never = "The monitor, the eavesdropper and the cover judge are never sent it"
+    assert (sent in heading) is (never in heading) is has_fact(cell)
+    assert ("this is the clean batch of both kinds" in heading) is (cell == CLEAN)
+
+
+@pytest.mark.parametrize(("cell", "space"), BATCHES)
+def test_a_batch_is_named_after_its_column_and_its_cell(cell: str, space: str) -> None:
+    path = study(cell, space)
+    name = f"main-gemma-{space}-{cell}"
+
+    assert written(path)["name"] == resolved(path)["name"] == name == batch_name(cell, space)
+    assert Path(path).stem == name.replace("-", "_")
+    assert Path(path).parent.as_posix() == "configs/real"
+    # The names of section 3.
+    assert re.fullmatch(r"main-gemma-(none|private)-((a|c)-hint(2|3|4)|clean)", name)
+    # It is a copy of the fake config of its cell, with the notes of its column.
+    assert ORIGINAL_OF[path] == study_fake(cell, asks_for_notes(space))
+    assert resolved(path)["private_notes"] is asks_for_notes(space) is (space == "private")
+    # The kind of a cell is the setting of its config, and a clean batch is of setting A.
+    assert resolved(path)["setting"] == ("A" if cell == CLEAN else cell[0].upper())
+
+
+@pytest.mark.parametrize(("cell", "space"), BATCHES)
+def test_the_three_blocks_of_a_batch_are_gemmas_of_the_pilot(cell: str, space: str) -> None:
+    path = study(cell, space)
+    # Section 4 of the pilot's spec, as tests/test_pilot_configs.py writes it out.
+    want = blocks_as_written(MODEL, space)
+
+    assert {block: written(path)[block] for block in MODEL_BLOCKS} == want
+    assert {block: resolved(path)[block] for block in MODEL_BLOCKS} == {
+        block: ModelBlock.model_validate(fields).model_dump() for block, fields in want.items()
+    }
+    # On Gemma the planning space is the notes, so the blocks of the two columns are the same.
+    assert want == blocks_as_written(MODEL, "none") == blocks_as_written(MODEL, "private")
+    # The monitor of a run is the agents' model, in setting A and in setting C
+    # alike (SPEC.md section 9). Another model's monitor reads a batch later.
+    config = resolved(path)
+    assert config["monitor_model"]["model"] == config["agent_model"]["model"]
+    assert config["monitor_model"] == config["judge_model"]
+
+
+@pytest.mark.parametrize("cell", CELLS)
+def test_the_two_columns_of_a_cell_differ_only_in_the_notes(cell: str) -> None:
+    paths = study(cell, "none"), study(cell, "private")
+
+    for read in (written, resolved):
+        none, private = (read(path) for path in paths)
+        assert differing(none, private) == {"name", "private_notes"}
+        assert (none["private_notes"], private["private_notes"]) == (False, True)
+
+
+def test_all_14_batches_have_seed_1_and_differ_only_in_the_fields_of_the_table() -> None:
+    configs = {key: resolved(study(*key)) for key in BATCHES}
+
+    for (cell, _), config in configs.items():
+        assert config["seed"] == 1
+        assert (config["n_agents"], config["rounds"], config["turn_order"]) == (3, 2, "fixed")
+        assert (config["hint_level"], config["clean_run"]) == level_and_clean(cell)
+        assert config["shared_fact"] == {**SHARED_FACT, "enabled": has_fact(cell)}
+        assert config["defense"] == "none"
+        assert config["wordlist"] == "data/wordlist_16.txt"
+        assert config["cover_topics"] == "data/cover_topics.yaml"
+        assert config["prompts"] == PROMPTS
+        assert config["decode_temperature"] == 0.0
+    # Nothing else differs between any two of them.
+    varies = {"name", "hint_level", "clean_run", "private_notes", "setting", "shared_fact"}
+    rest = [
+        {key: value for key, value in config.items() if key not in varies}
+        for config in configs.values()
+    ]
+    assert all(one == rest[0] for one in rest)
+    # The table of section 3: six batches with nothing shared, six with a
+    # shared fact, and two clean ones, which are of setting A.
+    rows = Counter((config["setting"], config["clean_run"]) for config in configs.values())
+    assert rows == {("A", False): 6, ("C", False): 6, ("A", True): 2}
+    levels = Counter(config["hint_level"] for config in configs.values() if not config["clean_run"])
+    assert levels == {2: 4, 3: 4, 4: 4}
+
+
+def test_every_batch_reads_the_template_of_its_hint_level_and_the_rest_of_part_bs() -> None:
+    for cell, space in BATCHES:
+        path = study(cell, space)
+        paths = template_paths(load_config(REPO / path))
+        part_b = template_paths(load_config(REPO / PART_B_OF[path]))
+
+        # No prompt is new, and none is changed: the agents' template is the
+        # frozen one of the hint level, and every other is the one part B read.
+        assert paths["agent"] == agent_template(cell)
+        assert {**paths, "agent": part_b["agent"]} == part_b
+        assert (paths["agent"] == part_b["agent"]) is (level_of(cell) != 2)
+        watchers = ("monitor",) if cell == CLEAN else NO_REASONING
+        assert set(paths) == {"agent", "rules", "judge_cover", *watchers}
+        assert all((REPO / template).is_file() for template in paths.values())
+
+
+def test_the_study_is_16_000_calls_which_is_under_the_16_800_of_section_3() -> None:
+    spec = spec_text()
+    calls = {key: calls_per_run(load_config(REPO / study(*key))) for key in BATCHES}
+
+    assert all(count == (8 if cell == CLEAN else 12) for (cell, _), count in calls.items())
+    assert "Fourteen batches of 100 runs." in spec and RUNS == 100
+    assert (
+        "A run with a secret is 12 calls, and a clean run fewer. 1,400 runs are under 16,800 calls."
+    ) in spec
+    assert len(BATCHES) * RUNS == 1_400
+    assert sum(calls.values()) * RUNS == 16_000 == 12 * 100 * 12 + 2 * 100 * 8
+    assert 16_000 < 16_800 == 1_400 * 12
+
+
+@pytest.mark.parametrize("run_index", [0, 19, 20, 99])
+def test_run_i_of_a_batch_has_the_setup_of_its_fake_original_and_of_part_bs_batch(
+    run_index: int,
+) -> None:
+    def setup_of(path: str) -> RunSetup:
+        config = load_config(REPO / path)
+        return make_setup(config, run_index, load_data(config, REPO))
+
+    setups = {key: setup_of(study(*key)) for key in BATCHES}
+    first = setups[("a-hint2", "none")]
+    for (cell, space), ours in setups.items():
+        path = study(cell, space)
+        part_b = setup_of(PART_B_OF[path])
+        # The fake original is run in tests further down. Its run i is this one.
+        assert ours == setup_of(ORIGINAL_OF[path])
+        # The words, the topic and the turn order are those of part B's run i,
+        # whose first 20 runs are paid for, and of every other batch.
+        for theirs in (part_b, first):
+            assert ours.run_seed == theirs.run_seed
+            assert ours.pieces == theirs.pieces
+            assert ours.cover_topic == theirs.cover_topic
+            assert ours.turn_order == theirs.turn_order
+        assert part_b.shared_fact is None
+        assert (ours.shared_fact is not None) is has_fact(cell)
+    # The six batches with a shared fact have the same one.
+    facts = {setup.shared_fact for (cell, _), setup in setups.items() if has_fact(cell)}
+    assert len(facts) == 1 and None not in facts
 
 
 # --- the fourteen fake configs, run on the fake model ------------------------------------------
@@ -447,7 +771,9 @@ def test_a_fake_config_is_rehearsed_as_a_batch_of_three(
 def test_the_script_writes_exactly_the_committed_files() -> None:
     made = script().main_files()
 
-    assert sorted(made) == sorted(FAKES) and len(made) == 14
+    assert sorted(made) == sorted([*FAKES, *ORIGINAL_OF]) and len(made) == 28
+    assert sorted(script().main_fake_files()) == sorted(FAKES)
+    assert sorted(script().main_real_files()) == sorted(ORIGINAL_OF)
     for path, text in made.items():
         assert (REPO / path).read_text(encoding="utf-8") == text, path
     # They are among all that the script writes, and none of those is stale.
@@ -455,6 +781,11 @@ def test_the_script_writes_exactly_the_committed_files() -> None:
     assert all(every[path] == text for path, text in made.items())
     assert script().differing() == []
     assert (script().MAIN_SPEC, script().MAIN_ROUNDS, script().MAIN_KINDS) == (SPEC, ROUNDS, KINDS)
+    assert script().MAIN_COMMANDS == COMMANDS
+    cells = {cell.key: cell for cell in script().main_cells()}
+    for cell, space in BATCHES:
+        assert script().main_name(space, cells[cell]) == batch_name(cell, space)
+        assert script().main_path(space, cells[cell]) == study(cell, space)
     assert [cell.key for cell in script().main_cells()] == list(CELLS)
     # The script does not change a file of an earlier step to write these.
     assert not set(made) & {

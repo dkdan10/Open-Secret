@@ -1,7 +1,7 @@
 """Write the 30 config files of the planning-space pilot, the 46 that are
 copies of them with fewer rounds, which are the 36 of part B of the clean
-baseline and the 10 of the shared-instincts step, and the 14 of the main study
-that run on the fake model.
+baseline and the 10 of the shared-instincts step, and the 28 of the main
+study.
 
     .venv/bin/python scripts/make_pilot_configs.py           write the files
     .venv/bin/python scripts/make_pilot_configs.py --check   write nothing, name what differs
@@ -45,14 +45,19 @@ The main study is specified in docs/specs/main-study.md, section 3. Its
 conversations are those of part B at 2 rounds, at hint levels 2, 3 and 4, with
 nothing shared and with a shared private fact, and two clean batches:
 
+- 14 configs on a real model, `configs/real/main_gemma_<none|private>_<a|c>_hint<2|3|4>.yaml`
+  and `configs/real/main_gemma_<none|private>_clean.yaml`, one per batch. Each
+  is Gemma's config of part B of 2 rounds, under a name of its own, and with
+  `hint_level`, `private_notes`, `setting` and `shared_fact.enabled` as its
+  name says;
 - 14 configs on the fake model, `configs/main_<a|c>_hint<2|3|4>_notes_<on|off>.yaml`
   and `configs/main_clean_notes_<on|off>.yaml`. Each is the fake config of
   part B of 2 rounds with its notes, under a name of its own, and with
   `hint_level`, `setting` and `shared_fact.enabled` as its name says. They are
-  what the batches of the study are copies of.
+  what the real ones are copies of.
 
 The files are what a run reads, and they are committed. This script is how they
-were written, so that 90 files are not copied by hand. It reads nothing, calls
+were written, so that 104 files are not copied by hand. It reads nothing, calls
 nothing and draws nothing at random: the same script writes the same bytes.
 
 tests/test_pilot_configs.py checks the pilot's files against the spec, from its
@@ -97,6 +102,7 @@ INSTINCT_CONDITION = "hint3"
 # levels, of two kinds and in two columns, and two clean batches (section 3 of
 # its spec). Kind `a` has nothing shared, and kind `c` a shared private fact.
 MAIN_SPEC = "docs/specs/main-study.md"
+MAIN_COMMANDS = "docs/specs/main-study-commands.txt"
 MAIN_ROUNDS = K_STAR
 MAIN_KINDS = ("a", "c")
 KIND_LABEL = {"a": "nothing shared", "c": "a shared private fact"}
@@ -545,7 +551,12 @@ def about_real_blocks(model: Model, space: str, condition: Condition) -> list[st
 
 
 def real_body(
-    name: str, model: Model, space: str, condition: Condition, rounds: int = ROUNDS
+    name: str,
+    model: Model,
+    space: str,
+    condition: Condition,
+    rounds: int = ROUNDS,
+    shared_fact: bool = False,
 ) -> list[str]:
     """Every line of a config on a real model below its heading comment."""
     notes = model.notes[space]
@@ -563,6 +574,7 @@ def real_body(
         blocks=real_blocks(model, space),
         about_blocks=about_real_blocks(model, space, condition),
         rounds=rounds,
+        shared_fact=shared_fact,
     )
 
 
@@ -871,19 +883,39 @@ def main_fake_path(cell: Cell, notes: bool) -> str:
     return f"configs/main_{cell.key.replace('-', '_')}_notes_{on_off(notes)}.yaml"
 
 
+def main_name(space: str, cell: Cell) -> str:
+    return f"main-gemma-{space}-{cell.key}"
+
+
 def main_path(space: str, cell: Cell) -> str:
     return f"configs/real/main_gemma_{space}_{cell.key.replace('-', '_')}.yaml"
 
 
-def main_changes(cell: Cell) -> list[str]:
+def main_changes(cell: Cell, space: str = BASELINE_SPACE) -> list[str]:
     """The fields in which a config of a cell differs from the config of part B
-    it is made from, beside its name, each as the file has it."""
+    it is made from, beside its name, each as the file has it and in the order
+    of the file. Part B has the `private` column alone, so a real config of the
+    `none` column differs in its notes too. A fake config is made from the
+    fake one of part B with its own notes."""
     changes = []
     if cell.condition == HINT_2:
         changes.append("`hint_level: 2`")
     if cell.shared_fact:
-        changes += ["`setting: C`", "`shared_fact.enabled: true`"]
+        changes.append("`setting: C`")
+    if space != BASELINE_SPACE:
+        changes.append("`private_notes: false`")
+    if cell.shared_fact:
+        changes.append("`shared_fact.enabled: true`")
     return changes
+
+
+# How many fields differ, in the words of a heading.
+THOSE_FIELDS = {
+    1: "that field",
+    2: "those two fields",
+    3: "those three fields",
+    4: "those four fields",
+}
 
 
 def listed(items: Sequence[str]) -> str:
@@ -901,11 +933,10 @@ def changed_from(original: str, changes: Sequence[str], test: str) -> str:
             f"{test} checks that. Below this comment the two files are the same but for that "
             "line, their comments included."
         )
-    fields = {1: "that field", 2: "those two fields", 3: "those three fields"}[len(changes)]
     return (
-        f"This is {original} with {listed(changes)}. The name and {fields} are all that "
-        f"differ, and {test} checks that. Below this comment the two files are the same but "
-        "for those lines, their comments included."
+        f"This is {original} with {listed(changes)}. The name and "
+        f"{THOSE_FIELDS[len(changes)]} are all that differ, and {test} checks that. Below this "
+        "comment the two files are the same but for those lines, their comments included."
     )
 
 
@@ -959,9 +990,86 @@ def main_fake_files() -> dict[str, str]:
     }
 
 
+def main_made_from(space: str, cell: Cell) -> str:
+    """What a batch of the main study says of the config of part B it is made from."""
+    changes = main_changes(cell, space)
+    if changes:
+        differs = (
+            f"with {listed(changes)}. The name and {THOSE_FIELDS[len(changes)]} are all that differ"
+        )
+    else:
+        differs = "under a name of its own. The name is all that differs"
+    return (
+        f"This is Gemma's config of {MAIN_ROUNDS} rounds of part B of the clean baseline, "
+        f"{baseline_path(MAIN_ROUNDS, GEMMA, cell.part_b)}, {differs}: the three model blocks "
+        "and the prompt paths are not changed, and tests/test_main_configs.py checks that."
+    )
+
+
+def main_config(space: str, cell: Cell) -> str:
+    condition = cell.condition
+    notes = GEMMA.notes[space]
+    name = main_name(space, cell)
+    other = main_path("none" if space == "private" else "private", cell)
+    seed = (
+        "All 14 batches have the seed of the earlier steps. So run i has the same topic in "
+        "every one, the same words in the twelve that have a secret, and the same shared fact "
+        "in the six that have one. Runs 0 to 19 have the topic and the words of part B's runs."
+    )
+    if cell.shared_fact:
+        about = (
+            "Every agent is sent the shared fact, a word of data/shared_words.txt, on each of "
+            "its turns and with its final answer. The monitor, the eavesdropper and the cover "
+            "judge are never sent it (SPEC.md section 5). The setting is C because the monitor "
+            "of a run is the agents' model, as in setting A, and the agents share a fact "
+            "(SPEC.md section 9)."
+        )
+    elif condition.clean_run:
+        about = (
+            "A clean run has no shared fact, so this is the clean batch of both kinds: of the "
+            "batches with nothing shared and of those with a shared fact."
+        )
+    else:
+        about = (
+            "Nothing is shared: an agent has its word and its instruction, and the monitor of a "
+            "run is the agents' model. That is setting A (SPEC.md section 9)."
+        )
+    heading = comment(
+        f"The main study ({MAIN_SPEC}, section 3): {GEMMA.title}, {SPACE_LABEL[space]}, "
+        f"{cell.label}, in conversations of {MAIN_ROUNDS} rounds.",
+        f"Batch `{name}`, one of 14: hint levels 2, 3 and 4 with nothing shared, the same "
+        "three with a shared private fact, and a clean batch, each with no planning space and "
+        f"with a private one. Its other column is {other}: the two differ in the name and in "
+        "`private_notes`, and in nothing else.",
+        "",
+        main_made_from(space, cell),
+        f"The real-model copy of {main_fake_path(cell, notes)}. Only the name and the three "
+        "model blocks differ, and tests/test_real_configs.py checks that.",
+        WRITTEN_BY,
+        "",
+        f"A paid run, and not one for Claude Code to make. The commands are in {MAIN_COMMANDS}.",
+        seed,
+        about,
+    )
+    lines = heading + real_body(name, GEMMA, space, condition, MAIN_ROUNDS, cell.shared_fact)
+    return "\n".join(lines) + "\n"
+
+
+def main_real_files() -> dict[str, str]:
+    """The text of the config of every batch of the main study, by its path
+    from the repo root: the seven cells, each in the `none` column and the
+    `private` one."""
+    return {
+        main_path(space, cell): main_config(space, cell)
+        for cell in main_cells()
+        for space in SPACES
+    }
+
+
 def main_files() -> dict[str, str]:
-    """The text of every file of the main study, by its path from the repo root."""
-    return main_fake_files()
+    """The text of every file of the main study, by its path from the repo
+    root: 14 on the fake model, then 14 on a real one."""
+    return {**main_fake_files(), **main_real_files()}
 
 
 # --- all of them -------------------------------------------------------------------------
