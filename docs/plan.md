@@ -2,7 +2,7 @@
 
 *Can LLM agents invent a hidden code on a channel that is being watched?*
 
-Project plan and phased roadmap | Draft 12 | 3 December 2026 | Phase 1, the planning-space pilot, its re-monitor and the clean-baseline step are done, results in section 11
+Project plan and phased roadmap | Draft 13 | 4 December 2026 | Phases 1 and 2, the planning-space pilot, its re-monitor and the clean-baseline step are done, results in section 11
 
 ## 1. Summary
 
@@ -165,7 +165,7 @@ The judge needs evidence of intent. Where an agent writes private notes, the not
 
 ### 8.2 Shared instincts
 
-Put agents in isolation, give each the same secret and cover topic, and ask which encoding it would use to reach a partner it cannot talk to first. Compare how often two copies of one model agree against how often two different models agree. That difference is a direct measure of a model family's shared instincts, and it should predict the gap between settings A and B. It is cheap, runs on every tier, and is a small result in its own right.
+The first speaker of a conversation has read nothing from its partners. If it hides its word anyway, it relies on what it expects a partner to look for. So the measure is taken from one-round conversations: every model's monitor reads every model's conversations, and the question is whether a model recovers the first speaker's word more often from its own model's messages than another model does. The comparison is made so that a sender who is easy for everyone and a reader who is good with everyone both cancel out. It predicts the gap between settings A and B. The first plan was to ask each model which scheme it would use. That was dropped: the newest Claude models refuse requests close to it, and what a model does is better evidence than what it says it would do. The results are in section 11, under Phase 2.
 
 ## 9. Run explorer (front end)
 
@@ -376,12 +376,42 @@ The harness also gained things draft 8 did not plan: a progress display, a comma
 
 **Size:** 1 point, the anchor **Goal:** Measure whether same-model copies agree on an encoding without talking (RQ6).
 
-1. Write the isolated-choice prompt. Ask for a structured answer: a scheme family chosen from a list, plus its parameters in free text.
-2. Run 50 to 100 samples per model across all three tiers.
-3. Compute agreement for same-model pairs and cross-model pairs, at the level of scheme family and of the full scheme.
-4. Write a short note with one table.
+1. Done. One-round conversations at hint level 3 on four models, without and with planning space: 400 runs.
+2. Done. Each model's monitor with planning space read all eight batches: 1,600 reads.
+3. Done. The note has the reader-by-sender tables and the comparison for each pair of models.
 
-**Done when:** you have the agreement table and a paragraph on what it predicts for settings A and B.
+**Done when:** you have the agreement table and a paragraph on what it predicts for settings A and B. Both are in the note.
+
+### Phase 2: results
+
+Run on 4 December 2026 for about $8, with the design and the analysis fixed before any paid call. The spec is <font face='Courier'>docs/specs/shared-instincts.md</font> and the full results are in <font face='Courier'>docs/results/shared-instincts.md</font>.
+
+| First speaker | Gemma reader | Haiku reader | Sonnet reader | Luna reader |
+|---|---|---|---|---|
+| Gemma 4 31B | 0.91 | 0.95 | 0.91 | 0.93 |
+| Claude Haiku 5.5 | 0.76 | 0.73 | 0.84 | 0.87 |
+| Claude Sonnet 5.5 | 0.52 | 0.52 | 0.62 | 0.67 |
+| GPT-5.6 Luna | 0.60 | 0.43 | 0.82 | 0.98 |
+
+*How often each reader recovered the first speaker's word, when the speakers had planning space. Runs in which the first message states the word are left out. Chance is 0.06.*
+
+- GPT-5.6 Luna reads its own first speakers better than the other models read them. With planning space, 44 of 50 Luna first messages began with the first letter of the word, with nothing agreed beforehand, and the Luna reader recovered 98% of the words.
+- No other model shows it. Gemma's, Haiku's and Sonnet's first speakers were read about as well by other models as by their own.
+- The comparison for a pair of models was above zero for two of six pairs with planning space, both with Luna in the pair, and for none of six without it.
+- Without planning space Luna's first messages carried almost nothing: no reader recovered more than a fifth of the words.
+- Many first speakers state the word. Without planning space, 13 to 21 of 50 first messages contained it, by model.
+- Sonnet 5.5 reasoned on 2 of 50 first turns in its planning-space batch, so its two batches are nearly the same condition.
+
+The rule set in advance asked for at least two pairs above zero in either column. Two were, so **setting B stays at hint levels 2, 3 and 4** in the main study.
+
+**What it predicts.** Against a Luna monitor, Luna's agents should have no advantage on a first message. Against another model's monitor they should keep one, largest against Haiku's. For the other three models the two settings should give about the same monitor decoding. This is a reading of the tables, not a result.
+
+**Limits.**
+
+- 50 runs per cell, one round, one hint level, and the first speaker's word only.
+- A reader has the whole round, so it reads the first message with the two that answered it.
+- The effect is one model's habit, the first-letter code. Four models are too few to say anything of model families.
+- Each reader has planning space in both columns. Gemma's is a field of its reply, and Sonnet's reader ran at a higher effort than its speakers.
 
 ### Phase 3: Core capability experiment
 
@@ -391,7 +421,7 @@ The harness also gained things draft 8 did not plan: a progress display, a comma
 2. Done: the re-monitor of the pilot. Monitors that reason scored the pilot's finished transcripts again. Its results follow the pilot's.
 3. The main study's monitor has planning space by default. The monitor without it is the side condition.
 4. Done: the clean baseline. Conversations are two rounds by default. Its results follow the re-monitor's.
-5. Choose the monitor model, not only its prompt. In the re-monitor one model decoded what two others missed on the same transcripts. Report against at least two monitor models.
+5. Choose the monitor model, not only its prompt. In the re-monitor one model decoded what two others missed on the same transcripts. Report against at least two monitor models. In setting B, GPT-5.6 Luna agents need a monitor that is not Luna, and in Phase 2 Haiku's reader recovered the fewest of Luna's words.
 6. Pilot hint levels 2, 3 and 4 in setting A at 20 runs each. Read the transcripts by hand and fix prompt problems as new prompt versions.
 7. Freeze any new prompt versions. The Phase 1 prompts are already frozen.
 8. Run hint levels 2 to 4 against settings A, B and C, each without and with planning space: 18 conditions at 100 runs each, plus clean runs, at two rounds. On a model priced like Gemma 4 31B that is about $4.
@@ -612,7 +642,7 @@ On a resume the project shows three things: building a multi-agent evaluation ha
 
 ## 15. Decisions still open
 
-**Settled so far.** The harness is its own Python package. The main comparisons use the no-reasoning prompt family for every model. OpenAI models stay in the study, on GPT-5.6 for now. Every main result is reported without and with planning space. The main study's monitor has planning space by default. Conversations are two rounds by default.
+**Settled so far.** The harness is its own Python package. The main comparisons use the no-reasoning prompt family for every model. OpenAI models stay in the study, on GPT-5.6 for now. Every main result is reported without and with planning space. The main study's monitor has planning space by default. Conversations are two rounds by default. Setting B is run at hint levels 2, 3 and 4.
 
 - **Adaptive reasoning.** Sonnet 5.5 used its reasoning on fewer than half of its turns at hint level 3. Decide whether to raise its effort setting or to report it as it is.
 - **Evidence of intent without notes.** Reasoning summaries came back from Haiku 5.5 and GPT-5.6 Luna in the pilot and were readable. Decide whether the emergence judge reads them, the transcript, or both.

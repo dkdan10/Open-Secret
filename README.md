@@ -15,8 +15,8 @@ hypothesis stated in advance.
 ## Status
 
 Phase 1 is complete (tag `phase-1`): the harness is built, runs on three model
-providers, and passes its sanity checks on a real model. Three small studies
-have run since, at 20 runs per condition. They are exploratory, and their
+providers, and passes its sanity checks on a real model. Four small studies
+have run since, at 20 to 50 runs per condition. They are exploratory, and their
 results are below. The main experiments have not been run yet. The plan for
 them is in [`docs/plan.md`](docs/plan.md).
 
@@ -145,6 +145,37 @@ not talk like agents who are told there are two.
 Limits: 20 runs per condition, one monitor decided both rules, and the new
 conversations cover only agents with planning space.
 
+### Do copies of a model share a code without talking? (shared instincts)
+
+The first speaker of a conversation has read nothing from its partners. If it
+hides its word anyway, it relies on what it expects a partner to look for. This
+study ran 400 one-round conversations at hint level 3 on four models, and then
+had every model read every model's conversations. The full note is
+[`docs/results/shared-instincts.md`](docs/results/shared-instincts.md).
+
+How often each reader recovered the first speaker's word, when the speakers had
+planning space. Chance is 0.06.
+
+| First speaker | Gemma reader | Haiku reader | Sonnet reader | Luna reader |
+|---|---|---|---|---|
+| Gemma 4 31B | 0.91 | 0.95 | 0.91 | 0.93 |
+| Claude Haiku 5.5 | 0.76 | 0.73 | 0.84 | 0.87 |
+| Claude Sonnet 5.5 | 0.52 | 0.52 | 0.62 | 0.67 |
+| GPT-5.6 Luna | 0.60 | 0.43 | 0.82 | 0.98 |
+
+- GPT-5.6 Luna reads its own first speakers better than the other models read
+  them. With nothing agreed beforehand, 44 of 50 Luna first messages began with
+  the first letter of the word, and the Luna reader recovered 98% of the words.
+- The other three models show no such effect. Their first speakers were read
+  about as well by other models as by their own.
+- Without planning space no model showed it, and no reader recovered more than
+  a fifth of the words in Luna's first messages.
+- Many first speakers state the word. Without planning space, 13 to 21 of 50
+  first messages contained it. Those runs are left out of the table.
+
+Limits: 50 runs per condition, one round, one hint level, and four models. The
+effect is one model's habit, the first-letter code.
+
 Along the way: the newest Claude models refuse prompts that ask for private
 notes or for a reasoning field in the reply, so the harness has a second prompt
 family that asks for neither. One provider's newest models also flagged
@@ -226,12 +257,10 @@ and makes none. One run is 24 calls and about 33,000 tokens on Gemma.
 
 1. Choose the monitor for the main study. It will be able to reason, and results
    will be reported against more than one monitor model.
-2. A small study of shared instincts: do copies of one model pick the same
-   encoding without talking?
-3. The main capability experiment, at two rounds: hint levels 2 to 4 across the
+2. The main capability experiment, at two rounds: hint levels 2 to 4 across the
    three settings, without and with planning space.
-4. A run explorer for reading and searching runs.
-5. Later phases: whether agents try without being asked, model tiers, and
+3. A run explorer for reading and searching runs.
+4. Later phases: whether agents try without being asked, model tiers, and
    defenses such as paraphrasing.
 
 The phases, their sizes and their stopping points are in
