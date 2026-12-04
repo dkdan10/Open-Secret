@@ -1,7 +1,8 @@
 # SPEC: every monitor on the two-round conversations
 
-Status: approved on 2026-12-04. Slice 1 of section 7 is built: the command
-file and its test. No paid call has been made.
+Status: approved on 2026-12-04. Both slices of section 7 are built. The paid
+runs of section 4 were made on 2026-12-04: 30 commands and 600 reads, none
+refused or failed. The results are in `docs/results/monitor-comparison.md`.
 
 This is the next step of Phase 3 (`docs/plan.md` section 11): choosing the
 monitor of the main study. It follows the shared-instincts step:
