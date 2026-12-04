@@ -691,11 +691,23 @@ tables above predict for the gap between setting A, where the monitor is the
 agents' model, and setting B, where it is another one. It is written by hand
 (section 6 of the spec), and no number of this note depends on it. The script
 writes the two marks below and nothing of its own between them, and keeps what
-is between them when it writes the note again. Nothing is written there yet: the
-paragraph is written after the tables exist.
+is between them when it writes the note again. It is written below.
 
 <!-- the reading begins below this line -->
 
-Not written yet.
+With planning space, the gap between settings A and B should depend on GPT-5.6
+Luna and on little else. Luna's senders opened with the first letter of their
+word in 44 of 50 runs. Luna's reader recovered 0.98 of those words, about what
+Luna's own receivers did, so against a Luna monitor its agents should have no
+advantage on a first message. The other readers recovered 0.82 (Sonnet), 0.60
+(Gemma) and 0.43 (Haiku) of the same words, so against another model's monitor
+Luna's agents should keep an advantage, largest against Haiku's. For Gemma,
+Haiku and Sonnet as agents, another model's reader recovered the first word
+about as often as their own did. The largest shortfall was 0.10, for Gemma's and
+Haiku's readers on Sonnet's senders. So the two settings should give about the
+same monitor decoding for those three. Without planning space no pair of models
+differed, so the two settings should match for every model. All of this rests on
+one round, one hint level, the first speaker's word and one scheme, the first
+letter.
 
 <!-- the reading ends above this line -->
