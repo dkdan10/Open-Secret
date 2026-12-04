@@ -25,6 +25,11 @@ that step's twelve configs on the fake model. What is their own is checked in
 tests/test_baseline_configs.py: that each is a config of the pilot with fewer
 rounds.
 
+And so are the 8 batches of the shared-instincts step, each a copy of one of
+that step's two configs on the fake model. What is their own is checked in
+tests/test_instinct_configs.py: that each is a `hint3` config of the pilot
+with one round.
+
 The files are only read here, and the probes are run on the fake model. No client
 for a real provider is built and no call to one is made.
 """
@@ -36,6 +41,7 @@ import yaml
 
 from baseline import ORIGINAL_OF as BASELINE_ORIGINAL_OF
 from helpers import REPO, all_calls, sent_text
+from instinct import ORIGINAL_OF as INSTINCT_ORIGINAL_OF
 from opensecret.config import load_config
 from opensecret.prompts import template_paths
 from opensecret.run import run_one
@@ -66,6 +72,8 @@ ORIGINAL_OF = {
     **PILOT_ORIGINAL_OF,
     # The 24 batches of part B of the clean baseline, each with its fake copy.
     **BASELINE_ORIGINAL_OF,
+    # The 8 batches of the shared-instincts step, each with its fake copy.
+    **INSTINCT_ORIGINAL_OF,
 }
 MAY_DIFFER = {"name", "agent_model", "monitor_model", "judge_model"}
 MODEL_BLOCKS = ("agent_model", "monitor_model", "judge_model")

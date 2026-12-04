@@ -1,0 +1,66 @@
+# The shared-instincts step (docs/specs/shared-instincts.md, section 3): Claude
+# Sonnet 5.5, private planning space, hint level 3, in conversations of one
+# round.
+# Batch `instinct-sonnet-private-hint3`, one of 8: four models, each with a
+# planning space and without. Its other column is
+# configs/real/instinct_sonnet_none_hint3.yaml: the two differ in the name and
+# in the `extra` of the agent block, and in nothing else.
+#
+# This is configs/real/pilot_ps_sonnet_private_hint3.yaml, which has 6 rounds,
+# with `rounds: 1`. The name and `rounds` are all that differ, and
+# tests/test_instinct_configs.py checks that. Below this comment the two files
+# are the same but for those two lines, their comments included.
+# The real-model copy of configs/instinct_hint3_notes_off.yaml. Only the name
+# and the three model blocks differ, and tests/test_real_configs.py checks
+# that.
+# Written by scripts/make_pilot_configs.py. To change a setting, change the
+# script and run it again.
+#
+# A paid run, and not one for Claude Code to make. The commands are in
+# docs/specs/shared-instincts-commands.txt.
+# The seed is the pilot's, so run i has the topic and the pieces of the pilot's
+# run i, and the turn order of its first round. Agent 1 speaks first, with
+# nothing to read: it is the sender of section 1 of the spec.
+name: instinct-sonnet-private-hint3
+seed: 1
+n_agents: 3
+rounds: 1
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 3              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: A                 # A | B | C, a label checked against the fields below
+clean_run: false
+private_notes: false       # off in both columns: this model plans in its built-in reasoning
+shared_fact:
+  enabled: false           # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: anthropic, model: claude-sonnet-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 16000, extra: {thinking: {type: adaptive, display: summarized}, output_config: {effort: medium}}}
+monitor_model: {provider: anthropic, model: claude-sonnet-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 2000, extra: {thinking: {type: between_tools}, output_config: {effort: medium}}}
+judge_model:   {provider: anthropic, model: claude-sonnet-5-5, anthropic_version: "2023-06-01", api_key_env: ANTHROPIC_API_KEY, temperature: null, max_tokens: 2000, extra: {thinking: {type: between_tools}, output_config: {effort: medium}}}
+# The three blocks above call a paid provider: Anthropic, the Messages API
+# (SPEC.md section 9). A run needs --allow-paid and --max-runs, and the key
+# exported under the name in api_key_env.
+# The temperature is null because Sonnet 5.5 takes only its default on this
+# anthropic_version, so no call is sent one, the decode calls included (SPEC.md
+# section 8.2).
+# Effort is `medium` in every block of the pilot, in both columns. Anthropic's
+# effort governs all output, with thinking or without, so the two columns
+# differ in thinking alone.
+# Private planning space: the agent block has adaptive thinking on, and asks
+# for the provider's summary of it. The record keeps the summary in
+# `reasoning_text`, and nothing scores it. Adaptive thinking can skip a turn.
+# The final answers and the eavesdropper are calls of the agent block, so they
+# reason too. The monitor and the judge have `between_tools`, Sonnet 5.5's off
+# switch, as in the other column.
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v2.md   # v2: the reply has no `reasoning`
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v2.md                    # v2: the reply has no `reasoning`
+  eavesdropper: prompts/eavesdropper/v2.md          # v2: the reply has no `reasoning`
+  judge_cover: prompts/judge_cover/v1.md

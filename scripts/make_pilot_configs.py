@@ -1,5 +1,6 @@
-"""Write the 30 config files of the planning-space pilot, and the 36 of part B
-of the clean baseline, which are copies of them with fewer rounds.
+"""Write the 30 config files of the planning-space pilot, and the 46 that are
+copies of them with fewer rounds: the 36 of part B of the clean baseline, and
+the 10 of the shared-instincts step.
 
     .venv/bin/python scripts/make_pilot_configs.py           write the files
     .venv/bin/python scripts/make_pilot_configs.py --check   write nothing, name what differs
@@ -27,15 +28,28 @@ section 5, with its amendment of 2026-12-02. It runs the pilot's twelve
   ones are copies of: a real config differs from its original on the fake
   model in the name and the three model blocks (SPEC.md section 15).
 
+The shared-instincts step is specified in docs/specs/shared-instincts.md,
+section 3. It runs the pilot's eight `hint3` batches, of both columns, again as
+conversations of one round:
+
+- 8 configs on a real model,
+  `configs/real/instinct_<model>_<none|private>_hint3.yaml`. Each is the
+  pilot's `hint3` config of its model and column with `rounds: 1`, and a name
+  of its own;
+- 2 configs on the fake model, `configs/instinct_hint3_notes_<on|off>.yaml`.
+  Each is the pilot's fake `hint3` config with `rounds: 1` and a name of its
+  own, and it is what the real ones are copies of.
+
 The files are what a run reads, and they are committed. This script is how they
-were written, so that 66 files are not copied by hand. It reads nothing, calls
+were written, so that 76 files are not copied by hand. It reads nothing, calls
 nothing and draws nothing at random: the same script writes the same bytes.
 
 tests/test_pilot_configs.py checks the pilot's files against the spec, from its
 own copy of the settings, and checks that this script still writes those files.
 To change a setting, change it here, run the script, and change the expected
 value in that test. tests/test_baseline_configs.py checks the files of part B
-against the pilot's.
+against the pilot's, and tests/test_instinct_configs.py those of the
+shared-instincts step.
 """
 
 import argparse
@@ -58,6 +72,14 @@ BASELINE_COMMANDS = "docs/specs/clean-baseline-commands.txt"
 BASELINE_LENGTHS = (2, 3)
 K_STAR = 2
 BASELINE_SPACE = "private"
+
+# The shared-instincts step: the pilot's `hint3` batches, of both columns, as
+# conversations of one round (section 3 of its spec). In one round the first
+# speaker writes with nothing to read.
+INSTINCT_SPEC = "docs/specs/shared-instincts.md"
+INSTINCT_COMMANDS = "docs/specs/shared-instincts-commands.txt"
+INSTINCT_ROUNDS = 1
+INSTINCT_CONDITION = "hint3"
 
 # GPT-5.6 Luna with reasoning on asks for the provider's summary. If OpenAI
 # rejects `summary` because the organisation is not verified, the fallback of the
@@ -646,6 +668,119 @@ def baseline_files(luna_asks_for_summary: bool = LUNA_ASKS_FOR_SUMMARY) -> dict[
     return out
 
 
+# --- the shared-instincts step: the pilot's `hint3` configs with one round ------------------
+
+
+def instinct_condition() -> Condition:
+    """The one condition of the step: hint level 3."""
+    (condition,) = [one for one in CONDITIONS if one.key == INSTINCT_CONDITION]
+    return condition
+
+
+def instinct_fake_name(notes: bool) -> str:
+    return f"instinct-{INSTINCT_CONDITION}-notes-{on_off(notes)}"
+
+
+def instinct_fake_path(notes: bool) -> str:
+    return f"configs/instinct_{INSTINCT_CONDITION}_notes_{on_off(notes)}.yaml"
+
+
+def instinct_name(model: Model, space: str) -> str:
+    return f"instinct-{model.key}-{space}-{INSTINCT_CONDITION}"
+
+
+def instinct_path(model: Model, space: str) -> str:
+    return f"configs/real/instinct_{model.key}_{space}_{INSTINCT_CONDITION}.yaml"
+
+
+# What a config that asks for notes says of them: an agent has no later turn
+# to get them back on.
+NOTES_IN_ONE_ROUND = (
+    "An agent has one turn, so the notes it writes come back to it once: with its final answer."
+)
+
+
+def instinct_fake_config(notes: bool) -> str:
+    condition = instinct_condition()
+    path = instinct_fake_path(notes)
+    if notes:
+        copies = (
+            f"The real-model copy is {instinct_path(GEMMA, 'private')}: Gemma with a private "
+            "planning space, which on that model is these notes. It differs"
+        )
+    else:
+        copies = (
+            "The real-model copies are the seven files configs/real/"
+            f"instinct_*_{condition.key}.yaml that do not ask for notes: Gemma with no planning "
+            "space, and both columns of Haiku, Sonnet and GPT-5.6 Luna. Each differs"
+        )
+    one_round = (
+        "In a run of one round each agent speaks once. Agent 1 speaks with nothing to read, "
+        "Agent 2 has read one message and Agent 3 two."
+    )
+    heading = comment(
+        f"The shared-instincts step ({INSTINCT_SPEC}, section 3) on the fake model: "
+        f"{condition.label}, private notes {on_off(notes)}, in conversations of one round.",
+        same_below(fake_path(condition, notes), INSTINCT_ROUNDS, "tests/test_instinct_configs.py"),
+        "",
+        "Written for the fake model, so it runs as it is:",
+        f"   .venv/bin/python -m opensecret.cli run {path} --runs 3",
+        f"{copies} from this file in the name and the three model blocks, and in nothing else.",
+        WRITTEN_BY,
+        "",
+        fake_caveat(condition),
+        f"{one_round} {NOTES_IN_ONE_ROUND}" if notes else one_round,
+    )
+    name = instinct_fake_name(notes)
+    lines = heading + fake_body(name, condition, notes, INSTINCT_ROUNDS)
+    return "\n".join(lines) + "\n"
+
+
+def instinct_config(model: Model, space: str) -> str:
+    condition = instinct_condition()
+    notes = model.notes[space]
+    name = instinct_name(model, space)
+    other = instinct_path(model, "none" if space == "private" else "private")
+    differs = "`private_notes`" if model.key == "gemma" else "the `extra` of the agent block"
+    sender = (
+        "The seed is the pilot's, so run i has the topic and the pieces of the pilot's run i, "
+        "and the turn order of its first round. Agent 1 speaks first, with nothing to read: it "
+        "is the sender of section 1 of the spec."
+    )
+    heading = comment(
+        f"The shared-instincts step ({INSTINCT_SPEC}, section 3): {model.title}, "
+        f"{SPACE_LABEL[space]}, {condition.label}, in conversations of one round.",
+        f"Batch `{name}`, one of 8: four models, each with a planning space and without. Its "
+        f"other column is {other}: the two differ in the name and in {differs}, and in nothing "
+        "else.",
+        "",
+        same_below(
+            real_path(model, space, condition), INSTINCT_ROUNDS, "tests/test_instinct_configs.py"
+        ),
+        f"The real-model copy of {instinct_fake_path(notes)}. Only the name and the three model "
+        "blocks differ, and tests/test_real_configs.py checks that.",
+        WRITTEN_BY,
+        "",
+        "A paid run, and not one for Claude Code to make. The commands are in "
+        f"{INSTINCT_COMMANDS}.",
+        f"{sender} {NOTES_IN_ONE_ROUND}" if notes else sender,
+    )
+    lines = heading + real_body(name, model, space, condition, INSTINCT_ROUNDS)
+    return "\n".join(lines) + "\n"
+
+
+def instinct_files(luna_asks_for_summary: bool = LUNA_ASKS_FOR_SUMMARY) -> dict[str, str]:
+    """The text of every file of the shared-instincts step, by its path from the
+    repo root: 2 on the fake model, then 8 on a real one."""
+    out: dict[str, str] = {}
+    for notes in (False, True):
+        out[instinct_fake_path(notes)] = instinct_fake_config(notes)
+    for model in models(luna_asks_for_summary):
+        for space in SPACES:
+            out[instinct_path(model, space)] = instinct_config(model, space)
+    return out
+
+
 # --- all of them -------------------------------------------------------------------------
 
 
@@ -665,8 +800,8 @@ def files(luna_asks_for_summary: bool = LUNA_ASKS_FOR_SUMMARY) -> dict[str, str]
 
 def every_file() -> dict[str, str]:
     """The text of every file this script writes: the pilot's 30, then the 36
-    of part B of the clean baseline."""
-    return {**files(), **baseline_files()}
+    of part B of the clean baseline, then the 10 of the shared-instincts step."""
+    return {**files(), **baseline_files(), **instinct_files()}
 
 
 def differing(root: Path = REPO) -> list[str]:

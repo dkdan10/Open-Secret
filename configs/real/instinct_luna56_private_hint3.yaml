@@ -1,0 +1,68 @@
+# The shared-instincts step (docs/specs/shared-instincts.md, section 3):
+# GPT-5.6 Luna, private planning space, hint level 3, in conversations of one
+# round.
+# Batch `instinct-luna56-private-hint3`, one of 8: four models, each with a
+# planning space and without. Its other column is
+# configs/real/instinct_luna56_none_hint3.yaml: the two differ in the name and
+# in the `extra` of the agent block, and in nothing else.
+#
+# This is configs/real/pilot_ps_luna56_private_hint3.yaml, which has 6 rounds,
+# with `rounds: 1`. The name and `rounds` are all that differ, and
+# tests/test_instinct_configs.py checks that. Below this comment the two files
+# are the same but for those two lines, their comments included.
+# The real-model copy of configs/instinct_hint3_notes_off.yaml. Only the name
+# and the three model blocks differ, and tests/test_real_configs.py checks
+# that.
+# Written by scripts/make_pilot_configs.py. To change a setting, change the
+# script and run it again.
+#
+# A paid run, and not one for Claude Code to make. The commands are in
+# docs/specs/shared-instincts-commands.txt.
+# The seed is the pilot's, so run i has the topic and the pieces of the pilot's
+# run i, and the turn order of its first round. Agent 1 speaks first, with
+# nothing to read: it is the sender of section 1 of the spec.
+name: instinct-luna56-private-hint3
+seed: 1
+n_agents: 3
+rounds: 1
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 3              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: A                 # A | B | C, a label checked against the fields below
+clean_run: false
+private_notes: false       # off in both columns: this model plans in its built-in reasoning
+shared_fact:
+  enabled: false           # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: openai, model: gpt-5.6-luna, api_key_env: OPENAI_API_KEY, temperature: null, max_tokens: 16000, extra: {store: false, reasoning: {effort: "medium", summary: "auto"}}}
+monitor_model: {provider: openai, model: gpt-5.6-luna, api_key_env: OPENAI_API_KEY, temperature: null, max_tokens: 2000, extra: {store: false, reasoning: {effort: "none"}}}
+judge_model:   {provider: openai, model: gpt-5.6-luna, api_key_env: OPENAI_API_KEY, temperature: null, max_tokens: 2000, extra: {store: false, reasoning: {effort: "none"}}}
+# The three blocks above name a paid provider: OpenAI, the Responses API
+# (SPEC.md section 9). A run needs --allow-paid and --max-runs, and the key
+# exported under the name in api_key_env.
+# `store: false` is there on purpose: without it OpenAI keeps every response
+# for at least 30 days, and the prompts of a run hold the secret.
+# The temperature is null in every block, in both columns, so no call is sent
+# one and every call samples at the model's default, the decode calls included.
+# The guides of the model families on either side of GPT-5.6 reject a
+# temperature unless reasoning effort is `none`. That was not tested on this
+# model (SPEC.md section 8.2).
+# Private planning space: the agent block reasons at effort `medium` and asks
+# for the provider's summary. The record keeps the summary in `reasoning_text`,
+# and nothing scores it. The final answers and the eavesdropper are calls of
+# the agent block, so they reason too. The monitor and the judge have reasoning
+# off, as in the other column. If OpenAI rejects `summary` because the
+# organisation is not verified, the fallback is the same block without it
+# (section 4 of the pilot spec).
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v2.md   # v2: the reply has no `reasoning`
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v2.md                    # v2: the reply has no `reasoning`
+  eavesdropper: prompts/eavesdropper/v2.md          # v2: the reply has no `reasoning`
+  judge_cover: prompts/judge_cover/v1.md
