@@ -2412,6 +2412,48 @@ re-monitor record (section 10.1).
       another model wrote, and without `--rehearsal` a file of the fake
       model stops the script. That note is not a result, and is never
       written over the real one.
+  - `scripts/monitor_comparison.py` writes the note of the monitor
+    comparison, `docs/results/monitor-comparison.md`, from the twelve batch
+    files of 2 rounds of part B of the clean baseline and the 48 files of the
+    four monitors on them (`docs/specs/monitor-comparison.md`, sections 5 and
+    6). It makes no model call and changes neither kind of file.
+    - Each batch is read as `scripts/pilot_planning_space.py` reads a batch.
+      Each file of a monitor is read by the function
+      `scripts/remonitor_pilot.py` reads its own with, so it is paired
+      through `read_pairs` and stops the script on the same failures.
+    - Before any number is made the script checks the design, and stops if a
+      check fails. Every config is of 2 rounds, at the hint level of its
+      condition. The agents of a batch are on the model of the monitor config
+      that is read as their own: its read is setting A, and the reads of the
+      other three are setting B. Every model that made a call has a list
+      price. And the tokens of a batch's calls are those its records add up.
+    - A read that was refused or failed is a null in every number, its
+      suspicion too: its call was left with an error, or an attempt of it was
+      refused. A read that got no reply has no verdict, and is counted as a
+      failed read. A read that was not made is neither.
+    - The two rules are functions of `opensecret.analysis`, and so is what a
+      set of calls used. A part of a rule is true, false or "cannot be read":
+      a rule is not settled while a read that could change it is missing.
+    - Rule 2 orders the monitors by their accuracy on the secret runs whose
+      agents are not their own model, and compares its first two by a paired
+      difference on the secret runs whose agents are of neither's model (the
+      note of 2026-12-04 in the spec). The same difference over every secret
+      run is written beside it, and no rule reads that one. Two monitors with
+      the same accuracy stay in the order of the spec's table.
+    - A cost is tokens at list prices, which the script holds in a table: a
+      read at the price of its monitor's model, and a run with every call of
+      it at the price of its model block. They are the prices of
+      `docs/specs/shared-instincts-commands.txt`, and a test holds them to
+      that file.
+    - A file that is missing is no error. Its rows say so, a number that
+      needs it is over the files that are there, and the note names it.
+    - `--rehearsal` reads the same twelve batches and 48 files, under the
+      names of the step's own, from a directory in which the fake model
+      wrote them. The names do not tell the two apart, so the script reads
+      which model answered the calls: a rehearsal is refused a file that
+      another model wrote, and without `--rehearsal` a file of the fake
+      model stops the script. That note is not a result, and is never
+      written over the real one.
   - `scripts/make_phase1_note.py` reads every batch under `runs/`. It leaves
     out the files of a re-monitor, as it leaves out the errors files. The
     files of a re-monitor of the first K rounds are among them.
