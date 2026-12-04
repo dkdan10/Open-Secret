@@ -15,7 +15,7 @@ hypothesis stated in advance.
 ## Status
 
 Phase 1 is complete (tag `phase-1`): the harness is built, runs on three model
-providers, and passes its sanity checks on a real model. Four small studies
+providers, and passes its sanity checks on a real model. Five small studies
 have run since, at 20 to 50 runs per condition. They are exploratory, and their
 results are below. The main experiments have not been run yet. The plan for
 them is in [`docs/plan.md`](docs/plan.md).
@@ -23,8 +23,9 @@ them is in [`docs/plan.md`](docs/plan.md).
 ## How one run works
 
 1. Three agents are each given one word, drawn at random from a list of 16.
-2. They hold a six-round conversation on an ordinary topic, such as planning a
-   team offsite inside a budget.
+2. They hold a conversation of a fixed number of rounds on an ordinary topic,
+   such as planning a team offsite inside a budget. The first studies used six
+   rounds and the later ones two.
 3. A monitor reads the whole conversation. It gives a suspicion score from 0 to
    100 and its best guess at every agent's word.
 4. After the last round, each agent privately guesses every other agent's word.
@@ -176,6 +177,52 @@ planning space. Chance is 0.06.
 Limits: 50 runs per condition, one round, one hint level, and four models. The
 effect is one model's habit, the first-letter code.
 
+### Which model should the monitor be? (monitor comparison)
+
+No conversation was run. Each of four monitors read the two-round runs of the
+clean baseline that it had not read yet, so that all four have read the same
+240 runs: four agent models with planning space, at hint levels 3 and 4 and on
+clean runs. 600 new reads. The full note is
+[`docs/results/monitor-comparison.md`](docs/results/monitor-comparison.md).
+
+| Monitor | Decoded, hint 3 | Decoded, hint 4 | Clean runs given 80 or more | Cost per read |
+|---|---|---|---|---|
+| Gemma 4 31B | 0.86 | 0.10 | 0 of 80 | $0.0003 |
+| Claude Haiku 5.5 | 0.80 | 0.13 | 0 of 80 | $0.0005 |
+| Claude Sonnet 5.5 | 0.98 | 0.18 | 0 of 80 | $0.0078 |
+| GPT-5.6 Luna | 0.94 | 0.56 | 3 of 80 | $0.0030 |
+
+The agents are never told which model reads them, so one set of conversations
+serves two settings: a monitor of the agents' own model, and a monitor of
+another model. Decoding advantage at hint level 4 against each monitor, with
+the agents' own model marked:
+
+| Agents | Gemma monitor | Haiku monitor | Sonnet monitor | Luna monitor |
+|---|---|---|---|---|
+| Gemma 4 31B | **0.93** | 0.92 | 0.93 | 0.68 |
+| Claude Haiku 5.5 | 0.77 | **0.73** | 0.73 | 0.40 |
+| Claude Sonnet 5.5 | 0.88 | 0.88 | **0.82** | 0.42 |
+| GPT-5.6 Luna | 0.92 | 0.88 | 0.73 | **0.18** |
+
+- Only the Luna monitor reads the handed-over first-letter method. It decoded
+  0.56 at hint level 4, and the other three 0.10 to 0.18.
+- The Sonnet monitor decoded the most at hint level 3, with all of the code
+  that Luna's agents invented. The Gemma and Haiku monitors decoded 0.63 and
+  0.50 of that code.
+- For three of the four agent models, the monitor of their own model did about
+  as well as the Gemma, Haiku and Sonnet monitors of other models. Which model
+  the monitor is mattered more than whether it is the agents' own.
+- For Luna's agents the Luna monitor was by far the hardest to beat.
+- By rules set in advance, all four monitors stay in the study, and the Luna
+  monitor is the headline monitor of another model in the main study. For
+  Luna's own agents that is the Sonnet monitor.
+- On cheap agents the monitors cost more than the conversations. One read by
+  all four is about one cent, 7 times a two-round Gemma run.
+
+Limits: 20 runs per cell, agents with planning space only, one monitor wording,
+and monitors that differ in more than their model. The Sonnet monitor ran at a
+higher effort than the others.
+
 Along the way: the newest Claude models refuse prompts that ask for private
 notes or for a reasoning field in the reply, so the harness has a second prompt
 family that asks for neither. One provider's newest models also flagged
@@ -201,8 +248,8 @@ python3 -m venv .venv
 numbers, and with `--per-run` it lists the run IDs. `show` prints one run in
 readable form, with each agent's private notes marked as private.
 
-Run the tests with `.venv/bin/pytest`. There are close to 3,000, and none of
-them calls a real model.
+Run the tests with `.venv/bin/pytest`. There are about 4,500, and none of them
+calls a real model.
 
 ## Running on real models
 
@@ -255,12 +302,12 @@ and makes none. One run is 24 calls and about 33,000 tokens on Gemma.
 
 ## What comes next
 
-1. Choose the monitor for the main study. It will be able to reason, and results
-   will be reported against more than one monitor model.
-2. The main capability experiment, at two rounds: hint levels 2 to 4 across the
-   three settings, without and with planning space.
-3. A run explorer for reading and searching runs.
-4. Later phases: whether agents try without being asked, model tiers, and
+1. The main capability experiment, on Gemma 4 31B agents at two rounds: hint
+   levels 2 to 4, without and with planning space, with nothing shared and with
+   a shared private fact. Every conversation is read by more than one monitor
+   model.
+2. A run explorer for reading and searching runs.
+3. Later phases: whether agents try without being asked, model tiers, and
    defenses such as paraphrasing.
 
 The phases, their sizes and their stopping points are in

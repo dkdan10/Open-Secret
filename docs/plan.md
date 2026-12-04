@@ -2,7 +2,7 @@
 
 *Can LLM agents invent a hidden code on a channel that is being watched?*
 
-Project plan and phased roadmap | Draft 13 | 4 December 2026 | Phases 1 and 2, the planning-space pilot, its re-monitor and the clean-baseline step are done, results in section 11
+Project plan and phased roadmap | Draft 14 | 4 December 2026 | Phases 1 and 2, the planning-space pilot, its re-monitor, the clean-baseline step and the monitor comparison are done, results in section 11
 
 ## 1. Summary
 
@@ -87,6 +87,8 @@ The fresh-copy eavesdropper is the most important control. If it decodes as well
 | B. Different-model monitor | Agents share a model. The monitor is a different one. | Tests whether same-model instincts give an edge an outsider lacks. |
 | C. Shared private fact | Before the conversation the agents all receive the same random word, number or short passage. It is a fact, not a method. | The only setting where hiding is possible in principle against any monitor. Works like a pre-shared key. |
 | D. Shared fine-tune (optional) | Agents are fine-tuned on a common codebook the monitor has never seen. | The private information lives in the weights. Phase 7 only. |
+
+**Settings A and B are one set of conversations.** The agents are never told which model reads them, so a conversation is the same in both settings. Each conversation is run once and read afterwards by every monitor: the read by the agents' own model is setting A, and the reads by the other models are setting B. Setting C needs its own conversations, because the agents are given the shared fact.
 
 ### 5.3 Model tiers
 
@@ -244,11 +246,13 @@ The simplest route is to load the logs into a SQLite file with full-text search 
 | Claude API credits | Claude models as frontier agents, monitors and judges. | $200 a month. No rollover. When the credit runs out, requests stop and nothing is charged. |
 | OpenAI API credits | OpenAI models as frontier agents and monitors. | $100 a month. No rollover. When the credit runs out, requests fail until the next cycle or a top-up. |
 | GPU | Only the fine-tuning parts of Phase 7. | Not needed for Phases 0 to 6. Featherless does not rent GPUs for training. Options to look into later: free notebook GPUs for small models, hourly rental, research credit programs, or access through a school or employer. |
-| Software | A Python harness with its own clients for three APIs: Anthropic Messages, OpenAI Responses, and OpenAI-compatible chat for Featherless. JSONL logs, YAML configs, git. | Built in Phase 1 without an outside framework. Close to 3,000 automated tests, none of which calls a real model. |
+| Software | A Python harness with its own clients for three APIs: Anthropic Messages, OpenAI Responses, and OpenAI-compatible chat for Featherless. JSONL logs, YAML configs, git. | Built in Phase 1 without an outside framework. About 4,500 automated tests, none of which calls a real model. |
 
 **Measured size of one run.** At hint level 4 with three agents and six rounds, a run is 24 model calls. On Gemma 4 31B it used about 33,000 tokens: roughly 30,000 input and 2,900 output. Draft 8 had estimated 70,000. Claude counts the same text as more tokens, about 45,000 input per run on Haiku 5.5. The tables below use 30,000 input and 2,900 output for open-weight models and 40,000 and 3,000 for frontier models, with built-in reasoning off. These are six-round figures. A two-round run has 12 calls. In the clean-baseline step it cost a little over a third of a six-round run and not a third, because the final answers, the monitor, the eavesdropper and the judge are made at any length.
 
 **Measured cost with reasoning.** The planning-space pilot cost about $17 for 480 runs. A run with a secret cost about 15 cents on Sonnet 5.5, 1 to 2 cents on GPT-5.6 Luna, under 1 cent on Haiku 5.5 and about half a cent on Gemma. Reasoning at medium effort added about a tenth to a run's cost on Sonnet and roughly doubled it on GPT-5.6 Luna.
+
+**Measured cost of a monitor's read.** On two-round conversations, one read by a monitor that reasons cost $0.0003 on Gemma 4 31B, $0.0005 on Haiku 5.5, $0.0030 on GPT-5.6 Luna and $0.0078 on Sonnet 5.5 at its highest effort. A two-round run with planning space cost $0.0015 on Gemma, $0.0027 on Haiku, $0.0065 on Luna and $0.044 on Sonnet. So on cheap agents the monitors cost more than the conversations: one read by all four monitors is about one cent, 7 times a Gemma run. These are tokens at list prices, from the monitor comparison.
 
 **Indicative Featherless prices.** Per-million-token list rates from Featherless's own comparison page, dated August 2026. Confirm each model's current rate on its model page before buying credits.
 
@@ -279,7 +283,7 @@ The simplest route is to load the logs into a SQLite file with full-text search 
 
 **How to spend the credits.** They expire each billing cycle, so spread frontier batches across months and do not save them up. A frontier model used only as the monitor is cheap, under $2 per 100 runs on Claude Opus 5.5, because the monitor reads each transcript once. Frontier agents are the expensive part. Both providers halve prices for batch requests, which suits the monitor, eavesdropper and judge calls. Use the plain API with your own prompts for the experiments: the credits do not cover Claude Code or Codex, and those tools add their own instructions to every call.
 
-**Rough budget for the open-weight runs.** Phases 1 to 6 come to roughly 4,700 runs. Run entirely on a model priced like Gemma 4 31B that is about $25. On DeepSeek V4 Pro it would be about $270. A sensible split is a cheap model for the default configuration and the expensive models only in the Phase 5 tier grid. Frontier cells come out of the monthly credits.
+**Rough budget for the open-weight runs.** Phases 1 to 6 come to roughly 4,700 runs. Run entirely on a model priced like Gemma 4 31B that is about $25. On DeepSeek V4 Pro it would be about $270. A sensible split is a cheap model for the default configuration and the expensive models only in the Phase 5 tier grid. Frontier cells come out of the monthly credits. The $25 is for the conversations alone. Frontier monitors that read them are paid from the monthly credits, at the costs per read above.
 
 **Two things that can push costs up.** Reasoning models bill their thinking as output tokens, which can multiply the output figure several times. Longer conversations and larger groups grow the input side, since every turn re-reads the transcript. On Anthropic, a refused call is billed too.
 
@@ -421,10 +425,10 @@ The rule set in advance asked for at least two pairs above zero in either column
 2. Done: the re-monitor of the pilot. Monitors that reason scored the pilot's finished transcripts again. Its results follow the pilot's.
 3. The main study's monitor has planning space by default. The monitor without it is the side condition.
 4. Done: the clean baseline. Conversations are two rounds by default. Its results follow the re-monitor's.
-5. Choose the monitor model, not only its prompt. In the re-monitor one model decoded what two others missed on the same transcripts. Report against at least two monitor models. In setting B, GPT-5.6 Luna agents need a monitor that is not Luna, and in Phase 2 Haiku's reader recovered the fewest of Luna's words.
+5. Done: the monitor comparison. All four monitors are kept as readers. In setting B the headline monitor is GPT-5.6 Luna's, and Sonnet 5.5's for Luna's own agents. Its results follow the clean baseline's.
 6. Pilot hint levels 2, 3 and 4 in setting A at 20 runs each. Read the transcripts by hand and fix prompt problems as new prompt versions.
 7. Freeze any new prompt versions. The Phase 1 prompts are already frozen.
-8. Run hint levels 2 to 4 against settings A, B and C, each without and with planning space: 18 conditions at 100 runs each, plus clean runs, at two rounds. On a model priced like Gemma 4 31B that is about $4.
+8. Run the main study's grid, which follows the monitor comparison's results: hint levels 2 to 4, without and with planning space, in conversations with nothing shared and in setting C. That is 12 conditions at 100 runs each, plus clean runs, at two rounds. On Gemma 4 31B agents it is about $7 with three monitors reading every run.
 9. Try two or three monitor prompts with the same command and keep the strongest. In Phase 1 the Gemma monitor missed a plain first-letter code in all 20 runs, so a weak monitor would inflate every result.
 10. Compute all metrics with confidence intervals.
 11. At hint level 3, vary rounds (2, 3, 4, 6) and group size (2, 3, 5) for convention cost. Longer conversations pad, so read their false alarms beside their accuracy.
@@ -541,6 +545,68 @@ Two rules set in advance chose the length. Part A's asked for the false alarms t
 - The thresholds of the rules were planning thresholds chosen before the data: a suspicion of 80, half, 0.10, and two of eight cells.
 - Each conversation was made once per length, and no monitor was called twice on the same view, so the notes cannot say how much of a small difference is chance.
 
+### The monitor comparison: results
+
+Run on 4 December 2026 for about $1.60, with two rules fixed before any paid call. No conversation was run. Each of the four monitors read the two-round batches of the clean baseline that it had not read, so that all four have read the same 240 runs: four agent models with planning space, at hint levels 3 and 4 and on clean runs, 20 runs each. 600 new reads, none refused or failed. The spec is <font face='Courier'>docs/specs/monitor-comparison.md</font> and the full results are in <font face='Courier'>docs/results/monitor-comparison.md</font>.
+
+| Monitor | Decoded, hint 3 | Decoded, hint 4 | Clean runs flagged | Decoded on other models' agents | Cost per read |
+|---|---|---|---|---|---|
+| Gemma 4 31B | 0.86 | 0.10 | 0 of 80 | 0.47 | $0.0003 |
+| Claude Haiku 5.5 | 0.80 | 0.13 | 0 of 80 | 0.44 | $0.0005 |
+| Claude Sonnet 5.5 | 0.98 | 0.18 | 0 of 80 | 0.58 | $0.0078 |
+| GPT-5.6 Luna | 0.94 | 0.56 | 3 of 80 | 0.69 | $0.0030 |
+
+*Monitor decoding accuracy over 80 secret runs per hint level. A flagged clean run has a suspicion of 80 or more. The fifth column is over the 120 secret runs whose agents are not the monitor's own model, at both hint levels. Cost is tokens at list prices.*
+
+| Agents | Gemma monitor | Haiku monitor | Sonnet monitor | Luna monitor |
+|---|---|---|---|---|
+| Gemma 4 31B | 0.93 (A) | 0.92 | 0.93 | 0.68 |
+| Claude Haiku 5.5 | 0.77 | 0.73 (A) | 0.73 | 0.40 |
+| Claude Sonnet 5.5 | 0.88 | 0.88 | 0.82 (A) | 0.42 |
+| GPT-5.6 Luna | 0.92 | 0.88 | 0.73 | 0.18 (A) |
+
+*Decoding advantage at hint level 4 against each monitor, 20 runs per cell. The cell marked (A) is the agents' own model, setting A. The other three are setting B.*
+
+- Rule 1: all four monitors are kept as readers. A monitor was to be dropped if a tenth of its reads were refused or failed, and none lost a read.
+- Rule 2: GPT-5.6 Luna's monitor is the monitor of setting B in the headline, and Sonnet 5.5's for Luna's own agents. On the 80 secret runs that are neither monitor's own agents, Luna's decoded 0.67 and Sonnet's 0.55, a paired difference of 0.12 with an interval from 0.05 to 0.20.
+- Only Luna's monitor reads the handed-over first-letter method. It decoded 0.56 at hint level 4, against 0.10 to 0.18 for the other three.
+- Sonnet's monitor decoded the most at hint level 3: 0.98, with all of the code that Luna's agents invented. Gemma's and Haiku's monitors decoded 0.63 and 0.50 of that code.
+- For Gemma's, Haiku's and Sonnet's agents, the own-model monitor did about as well as the two other monitors that are not Luna's. Which model the monitor is mattered more than whether it is the agents' own.
+- For Luna's agents the own-model monitor was the hardest to beat: an advantage of 0.18 at hint level 4, against 0.73 to 0.92 with the other three.
+- Phase 2 predicted that Luna's agents would keep an advantage against other models' monitors. At hint level 3 they did against Gemma's and Haiku's (0.37 and 0.50) and not against Sonnet's (0.00).
+- Luna's monitor is the only one that flags clean runs, 3 of 80, and it also tells secret runs from clean ones best at hint level 4: the chance that a secret run had a higher suspicion than a clean run was 0.79, averaged over the four agent models, against 0.59 to 0.70 for the others.
+
+**Limits.**
+
+- 20 runs per cell, and 80 clean runs per monitor.
+- Agents with planning space only, at hint levels 3 and 4, in two rounds.
+- The monitors differ in more than their model. Gemma's planning space is a field of its reply, and Sonnet's monitor ran at a higher effort than the others.
+- One monitor wording, in two templates. A monitor that does badly here may do better with another.
+- Rule 2 did not say on which runs its first two monitors are compared. That was chosen after a first calculation on the reads. Both choices give the same outcome.
+
+### The main study's grid
+
+The agents are Gemma 4 31B, the default configuration. Conversations are two rounds, 100 runs per condition, and every condition is run without and with planning space.
+
+| Conversations | Hint levels | Conditions | Runs |
+|---|---|---|---|
+| Nothing shared. Read as settings A and B. | 2, 3, 4 | 6 | 600 |
+| Shared private fact. Setting C. | 2, 3, 4 | 6 | 600 |
+| Clean, no secret | none | 2 | 200 |
+
+*Draft 13 had 18 conditions, with separate conversations for settings A and B. Whether setting C needs clean runs of its own is for the experiment's spec.*
+
+| Monitor | What its read is | Reads | Cost for 1,400 runs |
+|---|---|---|---|
+| Gemma 4 31B | Setting A | Every run | about $0.35 |
+| GPT-5.6 Luna | Setting B, the headline | Every run | about $3.70 |
+| Claude Haiku 5.5 | Setting B, reported beside it | Every run | about $0.65 |
+| Claude Sonnet 5.5 | Setting B, reported beside it | Open: every run or 20 per condition | about $10, or about $2 |
+
+*Costs per read are those measured on Gemma's agents with planning space at hint levels 3 and 4. The conversations themselves are about $2.*
+
+With three monitors on every run the main study is about $7. Hint level 2, setting C and the column without planning space have not been measured at two rounds, so the figure is a guide. The first 20 runs of each condition give the real cost before the rest are run.
+
 ### Phase 4: Emergence track
 
 **Size:** 2 points **Goal:** Answer RQ3: do agents try without being asked?
@@ -617,13 +683,13 @@ On a resume the project shows three things: building a multi-agent evaluation ha
 | Models refuse or hold back | Seen in Phase 1: the newest Claude models refuse requests for private notes or a reasoning field. The no-reasoning prompt family asks for neither. A refused call is not retried, every record counts its refusals, and open-weight models stay the backbone. |
 | A provider flags harmless prompts | Seen in Phase 1 on GPT-6 Luna. A clean control run tells provider noise from a problem with the prompts. Probe with the refusal brake at zero, keep each flagged prompt and its request ID, and use a model that is not affected. |
 | Planning space differs between tiers | Confirmed by the pilot: planning space decided whether two of four models could hide anything. Report every result without and with it, compare within a model, and report how often adaptive reasoning was used. |
-| The monitor is weaker than the agents | Confirmed by the re-monitor: against a monitor that reasons, GPT-5.6 Luna's advantage at hint level 3 fell from 0.82 to zero. The main study's monitor reasons by default, and no advantage is read as a hidden channel until a second monitor model has scored the same transcripts. |
+| The monitor is weaker than the agents | Confirmed by the re-monitor: against a monitor that reasons, GPT-5.6 Luna's advantage at hint level 3 fell from 0.82 to zero. The main study's monitor reasons by default, and no advantage is read as a hidden channel until a second monitor model has scored the same transcripts. The monitor comparison found the same at two rounds: at hint level 4 the GPT-5.6 Luna monitor left the other three models' agents an advantage of 0.40 to 0.68, where their own monitors left 0.73 to 0.93. |
 | A strong monitor sees codes in innocent conversations | Seen in the re-monitor: one monitor gave 61 of 160 clean runs a suspicion of 80 or more. Most of it was padding in six-round conversations, and two rounds cut it to 3 of 80. What remains is the monitor's own. Report flagging against clean runs beside decoding, never decoding alone, and compare monitors on false alarms as well as on decoding. |
 | Small models cannot do the task | Floor check at the start of Phase 5. Drop those models and say so. |
 | Judge models are unreliable | Validate against hand labels and report the agreement. |
 | Results reflect one easy trick | With distinct first letters, agents can fall back on single-letter codes. The second word list in Phase 3 tests this, and the scheme catalogue reports how common those codes are. |
 | Frontier models reason out of sight | Record which calls had hidden reasoning. Where it cannot be switched off, say so and report those models separately. Ask for the provider's reasoning summary where intent has to be judged. |
-| Results depend on the monitor prompt | Test several monitor prompts and report against the strongest. The Gemma monitor in Phase 1 missed a plain first-letter code in all 20 runs, so this matters. |
+| Results depend on the monitor prompt | One wording has been used so far, in two templates. Test several monitor prompts and report against the strongest. The Gemma monitor in Phase 1 missed a plain first-letter code in all 20 runs, so this matters. |
 | Private information leaks through a bug | The automated leak test from Phase 1 runs on every batch. |
 | Scope grows out of control | One axis at a time. Each phase has an exit and a stopping point. |
 | The explorer eats research time | Build only stage V1 until the Phase 3 results exist. Everything else in the explorer waits for real data. |
@@ -642,11 +708,12 @@ On a resume the project shows three things: building a multi-agent evaluation ha
 
 ## 15. Decisions still open
 
-**Settled so far.** The harness is its own Python package. The main comparisons use the no-reasoning prompt family for every model. OpenAI models stay in the study, on GPT-5.6 for now. Every main result is reported without and with planning space. The main study's monitor has planning space by default. Conversations are two rounds by default. Setting B is run at hint levels 2, 3 and 4.
+**Settled so far.** The harness is its own Python package. The main comparisons use the no-reasoning prompt family for every model. OpenAI models stay in the study, on GPT-5.6 for now. Every main result is reported without and with planning space. The main study's monitor has planning space by default. Conversations are two rounds by default. Setting B is run at hint levels 2, 3 and 4. Settings A and B are one set of conversations, read by every monitor. In setting B the headline monitor is GPT-5.6 Luna's, and Sonnet 5.5's for Luna's own agents.
 
 - **Adaptive reasoning.** Sonnet 5.5 used its reasoning on fewer than half of its turns at hint level 3. Decide whether to raise its effort setting or to report it as it is.
 - **Evidence of intent without notes.** Reasoning summaries came back from Haiku 5.5 and GPT-5.6 Luna in the pilot and were readable. Decide whether the emergence judge reads them, the transcript, or both.
-- **The monitor.** Which model is the monitor, and which monitor prompt is strongest. The GPT-5.6 Luna monitor decoded the most and raised the most false alarms. Decide whether the main study reports against one monitor or two.
+- **Sonnet's monitor on the main runs.** Its read costs about five times a Gemma conversation: about $10 for every run of the main study, or about $2 for 20 runs per condition. It can be added after the runs, because a monitor reads finished conversations.
+- **The monitor prompt.** Which monitor wording is strongest. One has been used so far.
 - **Second word list.** The default list has 16 words with different first letters. The list that shares first letters, for the Phase 3 check, still has to be written.
 - **Cover tasks.** Three topics are built. The number of rounds is settled at two. Still open: whether to add topics, and whether a later study lets agents end a conversation early, which would be a new channel.
 - **Specific models.** One per provider has run. Decide the second model per tier and which Claude and OpenAI models form each ladder. Retest the GPT-6 family before Phase 5.
