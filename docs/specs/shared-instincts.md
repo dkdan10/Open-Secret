@@ -1,7 +1,8 @@
 # SPEC: shared instincts, in conversations of one round
 
-Status: proposed on 2026-12-03. Not approved yet. Nothing is built and no paid
-call has been made.
+Status: approved on 2026-12-03. Slice 1 of section 7 is built, on the fake
+model: the eight configs, their two originals on the fake model and the
+command file, with their tests. No paid call has been made.
 
 This is Phase 2 of the plan (`docs/plan.md` section 11, and section 8.2). It
 comes after the clean-baseline step: `docs/specs/clean-baseline.md`. The
@@ -113,6 +114,25 @@ That puts the conversations near $5 and the reads near $5. Estimate the
 conversations from the smoke runs. Above $15 measured for the whole step: stop
 and decide.
 
+**Amendment of 2026-12-04,** made before any paid call. It changes one check
+of the smoke runs, and no command.
+
+The pilot's check for a `private` smoke run is that reasoning was active on at
+least some agent calls, and on none: stop. Here the check is by model:
+
+- For Haiku 5.5 and GPT-5.6 Luna, the smoke run requires reasoning to be
+  active on at least one turn.
+- For Sonnet 5.5 it does not. Its adaptive reasoning was active on Agent 1's
+  first turn in 3 of 60 `private` `hint3` runs, and can skip all three turns
+  of one run.
+
+The 60 runs are Sonnet's `private` `hint3` batches of the pilot and of part B
+of the clean baseline: 20 runs each, of 6, 2 and 3 rounds. They were counted
+on 2026-12-03, with no model call. Reasoning was active on Agent 1's first
+turn in 0, 2 and 1 of them, and on at least one turn of round 1 in 6, 16 and
+17. None of them was a conversation of one round. The other checks of a smoke
+run are as they were.
+
 ## 5. Analysis, fixed in advance
 
 Statistics as before: 95% percentile bootstrap, 10,000 resamples, seed 1. A
@@ -164,6 +184,12 @@ D have an interval wholly above zero.
 
 This is a rule for planning, not a claim of significance.
 
+**Amendment of 2026-12-04,** made before any paid call. It adds one number to
+what the note reports. It changes no comparison, and not the rule.
+
+- For each sender model in the `private` column, the note reports the share
+  of Agent 1's turns on which reasoning was active.
+
 ## 6. The note
 
 `scripts/shared_instincts.py` reads the eight batches and the 32 files of the
@@ -190,6 +216,16 @@ Its limits:
 - Four models. A pair of them is one pair, and says little of a family.
 - The thresholds of the rule (two of six, and the interval above zero) are
   planning thresholds chosen before the data.
+
+**Amendment of 2026-12-04,** made before any paid call. Three limits are
+added to the note:
+
+- Sonnet's `private` sender rarely reasons, so its two columns may differ
+  little.
+- Every agent and every reader is sent "for 1 rounds". The frozen rules were
+  not worded for one round, and no prompt is changed for it.
+- Gemma's `private` turn says that its notes come back on later turns. In a
+  conversation of one round an agent has no later turn.
 
 ## 7. Build order
 
