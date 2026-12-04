@@ -1,8 +1,13 @@
 # SPEC: shared instincts, in conversations of one round
 
-Status: approved on 2026-12-03. Slice 1 of section 7 is built, on the fake
-model: the eight configs, their two originals on the fake model and the
-command file, with their tests. No paid call has been made.
+Status: approved on 2026-12-03. Both slices of section 7 are built. The paid
+runs of section 4 have been made: 8 batches and 400 runs, and 32 files of the
+readers with 1,600 reads, all at commit `729e2ee`. Two reads were refused, both
+by `haiku-reasoning`. By the rule of section 5, shared instincts are seen in
+the `private` column, where 2 of the 6 D have an interval wholly above zero,
+and not in the `none` column, where none has. So the main study runs setting B
+at hint levels 2, 3 and 4, as planned. The note is
+`docs/results/shared-instincts.md`.
 
 This is Phase 2 of the plan (`docs/plan.md` section 11, and section 8.2). It
 comes after the clean-baseline step: `docs/specs/clean-baseline.md`. The
@@ -189,6 +194,19 @@ what the note reports. It changes no comparison, and not the rule.
 
 - For each sender model in the `private` column, the note reports the share
   of Agent 1's turns on which reasoning was active.
+
+**Note of 2026-12-04,** made after the paid runs, when slice 2 was built. It
+changes no comparison, and not the rule.
+
+- `SPEC.md` section 6 scores a guess that is missing or not in the word list
+  as wrong in a run.
+- `read1` of this step follows its own section 5: a read with no guess for
+  Agent 1 is a null, and never a wrong guess. The scoring of a run and of a
+  re-monitor is not changed.
+- The note counts such reads for each reader and batch: the reads that were
+  refused, the reads whose call failed, and the reads with guesses and none
+  for Agent 1. Of the 1,600 reads, two have no guess for Agent 1, and both are
+  the reads that were refused.
 
 ## 6. The note
 
