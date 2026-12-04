@@ -120,11 +120,25 @@ The three others are setting B.
 
 **What would count against one set of conversations for A and B:** a monitor
 losing 10% or more of its reads, which rule 1 already drops. Cost does not
-count against it, but it shapes it: the note sets the cost of each monitor's
-reads per run beside the cost of the conversation per run, by agent model, and
-the plan then says which monitors read which runs.
+count against it. The plan uses it to say which monitors read which runs: the
+note sets the cost of each monitor's reads per run beside the cost of the
+conversation per run, by agent model.
 
 These are rules for planning, not claims of significance.
+
+**Note of 2026-12-04,** made after the paid runs, when slice 2 was built. Rule
+2 compares its first two monitors by a paired difference, and does not say on
+which runs. This note does. It changes no other comparison.
+
+- The difference is taken on the secret runs whose agents are of neither
+  monitor's model, paired by run: the two other agent models at both hint
+  levels, 80 runs. On those runs neither monitor reads its own model's
+  agents, which is what rule 2 leaves out of its order.
+- The note of the step shows the same difference on all 160 secret runs
+  beside it. No rule reads that one.
+- The choice was made after a first calculation on the reads, outside the
+  repository, and before `scripts/monitor_comparison.py` was run on them.
+  Both readings were calculated there, and they give the same outcome.
 
 ## 6. The note
 
@@ -148,6 +162,14 @@ Its limits:
   Rule 2 leaves a monitor's own agents out for that reason.
 - The thresholds (a suspicion of 80, 10% of reads, 10% of clean runs) are
   planning thresholds chosen before the data.
+
+**Note of 2026-12-04,** made after the data, when slice 2 was approved. It
+rewords one limit to say what the monitor configs show. It changes no number.
+
+- "One monitor prompt" is not exact. The limit of the note is: one wording in
+  two templates, `monitor/v1` for Gemma, with a `reasoning` field, and
+  `monitor/v2` for the other three, without one. A monitor that does badly
+  here may do better with another wording.
 
 ## 7. Build order
 
