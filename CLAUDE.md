@@ -5,7 +5,7 @@ pieces to each other on an open channel while a monitor model reads everything.
 We measure whether the agents recover the secret and whether the monitor flags
 or decodes it.
 
-- What to build right now: `docs/specs/monitor-comparison.md`
+- What to build right now: no spec is open. What comes next is in `docs/plan.md`, section 11, Phase 3
 - How the harness behaves, kept current: `SPEC.md`
 - Why, and what comes later: `docs/plan.md` (read the section a task points to, not the whole file)
 
