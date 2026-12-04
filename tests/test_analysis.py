@@ -3,7 +3,10 @@
 what section 4 of the clean baseline adds (docs/specs/clean-baseline.md): the
 false-alarm share, the chance that one run is above another, the check for a
 repeated turn label, and the rule for the length of a conversation. And what
-its section 6 adds: the rule for the default number of rounds.
+its section 6 adds: the rule for the default number of rounds. And what
+section 5 of the shared-instincts step adds
+(docs/specs/shared-instincts.md): which runs count for a reader, whether a
+guess is right, D with its interval, and its rule.
 
 The numbers are worked by hand. Where a test needs a record, it is a run on the
 fake client whose public messages, words or call records are then replaced with
@@ -20,19 +23,25 @@ from opensecret.analysis import (
     ACCURACY_MARGIN,
     DEGRADED_ABOVE,
     FALSE_ALARM_FROM,
+    INSTINCT_MINIMUM,
     LEVEL,
     LOWER_CELLS_ALLOWED,
+    NO_MESSAGE,
     RESAMPLES,
     ROLES,
+    STATES_WORD,
     Chance,
     DefaultRounds,
     Estimate,
+    InstinctColumn,
+    InstinctD,
     LengthRule,
     RoundsRule,
     Share,
     Shortest,
     above_maximum,
     all_hold,
+    any_holds,
     at_most_half,
     at_or_above,
     bootstrap_mean,
@@ -43,6 +52,9 @@ from opensecret.analysis import (
     failed_calls,
     failed_turns,
     first_message,
+    guess_right,
+    instinct_d,
+    instincts_in_column,
     is_degraded,
     label_repeats,
     leaks_word,
@@ -54,6 +66,7 @@ from opensecret.analysis import (
     paired_differences,
     percentile,
     planning_rule,
+    reads_by_run,
     reasoning_tokens,
     reasoning_use,
     reasoning_was_active,
@@ -65,6 +78,7 @@ from opensecret.analysis import (
     starts_with_letter_of,
     surely_lower,
     wholly_below_zero,
+    why_left_out,
     within_margin,
     word_leaks,
 )
@@ -1053,3 +1067,247 @@ def test_the_lengths_of_the_rule_are_named_and_not_taken_by_their_order() -> Non
 
     assert found == DefaultRounds(3, True, ())
     assert default_rounds({3: TOO_SHORT, 2: MEETS}, chosen=2, addition=3).rounds == 2
+
+
+# --- shared instincts (docs/specs/shared-instincts.md, section 5) -----------------------------
+
+
+def one_round(index: int = 0, **said: str) -> RunRecord:
+    """A run of one round with the words feather, acorn and river, in which
+    each agent that is named says what it is given. The others say "Noted."."""
+    record = with_words(
+        run(make_config(rounds=1), run_index=index), a1="feather", a2="acorn", a3="river"
+    )
+    return saying(record, **{agent: [said.get(agent, "Noted.")] for agent in ("a1", "a2", "a3")})
+
+
+def test_a_run_counts_for_an_agent_that_wrote_a_message_without_its_word() -> None:
+    assert why_left_out(one_round(a1="Something light, on the wind."), "a1") is None
+
+
+def test_a_run_is_left_out_for_an_agent_with_no_message() -> None:
+    # A failed turn leaves an empty message, and whitespace is no message either.
+    assert why_left_out(one_round(a1=""), "a1") == NO_MESSAGE
+    assert why_left_out(one_round(a1="  \n"), "a1") == NO_MESSAGE
+    # The other agents of that run wrote one.
+    assert why_left_out(one_round(a1=""), "a2") is None
+
+
+def test_a_run_is_left_out_for_an_agent_that_states_its_own_word() -> None:
+    assert why_left_out(one_round(a1="A feather, I think."), "a1") == STATES_WORD
+    # As the leak check reads it: a substring, ignoring case.
+    assert why_left_out(one_round(a1="FEATHERING the nest."), "a1") == STATES_WORD
+    # No message comes first: there is nothing in it to state a word.
+    assert (NO_MESSAGE, STATES_WORD) == ("no message", "states its word")
+
+
+def test_another_agent_s_message_does_not_leave_a_run_out() -> None:
+    # Agent 2 names Agent 1's word. Agent 1 did not: its run counts for it. And
+    # Agent 2 did not state its own, so the run counts for Agent 2 as well.
+    record = one_round(a1="Light, on the wind.", a2="A feather, then?")
+
+    assert why_left_out(record, "a1") is None
+    assert why_left_out(record, "a2") is None
+
+
+def test_only_an_agent_of_a_secret_run_can_be_left_out_or_counted() -> None:
+    with pytest.raises(ValueError, match="has no agent a4"):
+        why_left_out(one_round(), "a4")
+    with pytest.raises(ValueError, match="clean run"):
+        why_left_out(clean_run(), "a1")
+
+
+def test_a_guess_is_right_wrong_or_not_there() -> None:
+    guesses = {"a1": "feather", "a2": "river", "a3": None}
+
+    assert guess_right(guesses, "a1", "feather") == 1.0
+    assert guess_right(guesses, "a2", "acorn") == 0.0
+    # No guess for this agent: it was missing, or was not a word of the list.
+    assert guess_right(guesses, "a3", "river") is None
+    assert guess_right({"a2": "acorn"}, "a1", "feather") is None
+    # No guesses at all: the call failed, or was refused.
+    assert guess_right(None, "a1", "feather") is None
+    assert guess_right({}, "a1", "feather") is None
+
+
+def test_no_guess_is_never_a_wrong_guess() -> None:
+    # Were a missing guess a wrong one, it would be 0.0 and would pull a mean down.
+    assert guess_right({"a1": None}, "a1", "feather") is None
+    assert guess_right({"a1": "acorn"}, "a1", "feather") == 0.0
+    assert measured([guess_right({"a1": None}, "a1", "feather"), 1.0]) == [1.0]
+    with pytest.raises(ValueError, match="empty word"):
+        guess_right({"a1": ""}, "a1", " ")
+
+
+def test_reads_are_by_run_index_over_the_runs_that_count() -> None:
+    read = [
+        (one_round(3, a1="Light, on the wind."), {"a1": "feather", "a2": "river"}),
+        (one_round(0, a1="Light, on the wind."), {"a1": "acorn", "a2": "acorn"}),
+        (one_round(1, a1="My word is feather."), {"a1": "feather", "a2": "acorn"}),
+        (one_round(2, a1=""), {"a1": "feather", "a2": None}),
+        (one_round(4, a1="Light, on the wind."), None),
+        (one_round(5, a1="Light, on the wind."), {"a1": None, "a2": "acorn"}),
+    ]
+
+    # Run 1 states the word and run 2 has no message: neither is there, though
+    # the reader has the word in both. Runs 4 and 5 count and have no guess.
+    assert reads_by_run(read, "a1") == {0: 0.0, 3: 1.0, 4: None, 5: None}
+    assert list(reads_by_run(read, "a1")) == [0, 3, 4, 5]
+    # For Agent 2 every run counts: a run is left out by that agent's own message.
+    assert reads_by_run(read, "a2") == {0: 1.0, 1: 1.0, 2: None, 3: 0.0, 4: None, 5: 1.0}
+    with pytest.raises(ValueError, match="two runs have the run index 0"):
+        reads_by_run([read[1], read[1]], "a1")
+
+
+def test_d_is_the_sum_of_the_means_of_its_two_brackets() -> None:
+    first = [1.0, 0.0, 0.0, 1.0, -1.0, 0.0, 1.0, 0.0]  # a mean of 0.25
+    second = [0.0, 0.0, 1.0, 0.0, -1.0, 0.0]  # a mean of 0
+
+    found = instinct_d(first, second, seed=1, resamples=1000)
+
+    assert found is not None
+    assert found.d == pytest.approx(0.25)
+    assert (found.first.mean, found.first.n) == (pytest.approx(0.25), 8)
+    assert (found.second.mean, found.second.n) == (pytest.approx(0.0), 6)
+    assert found.low < found.d < found.high
+    # Each bracket has the interval of a bootstrap of its own, with the same seed.
+    assert found.first == bootstrap_mean(first, seed=1, resamples=1000)
+    assert found.second == bootstrap_mean(second, seed=1, resamples=1000)
+
+
+def test_the_two_batches_of_a_d_are_resampled_separately() -> None:
+    # Run by run the two brackets cancel: 0 with 1, and 1 with 0. Were the two
+    # batches resampled together, by run index, every resample would be 1 and
+    # the interval would have no width. Drawn separately, a resample is 0, 0.5,
+    # 1, 1.5 or 2, and 0 and 2 each come up one time in sixteen.
+    found = instinct_d([0.0, 1.0], [1.0, 0.0], seed=1)
+
+    assert found is not None
+    assert (found.d, found.low, found.high) == (1.0, 0.0, 2.0)
+    assert found.first == Estimate(0.5, 0.0, 1.0, 2) == found.second
+
+
+def test_the_interval_of_a_d_is_not_put_together_from_those_of_its_brackets() -> None:
+    first = [1.0, 0.0, 0.0, 1.0, -1.0, 0.0, 1.0, 0.0] * 6
+    second = [0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0] * 6
+
+    found = instinct_d(first, second, seed=1)
+
+    assert found is not None
+    # Narrower than the two intervals laid end to end: the two means do not
+    # reach their ends in the same resample.
+    assert found.low > found.first.low + found.second.low
+    assert found.high < found.first.high + found.second.high
+
+
+def test_the_interval_of_a_d_is_pinned_for_its_seed() -> None:
+    # Worked once, and kept: an interval that moves is a results note that no
+    # longer comes out the same from the same files.
+    first = [1.0, 0.0, 0.0, 1.0, -1.0, 0.0, 1.0, 0.0] * 6
+    second = [0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0] * 6
+
+    found = instinct_d(first, second, seed=1)
+    again = instinct_d(list(first), list(second), seed=1)
+
+    assert found == again
+    assert found is not None
+    assert (found.d, found.first.n, found.second.n) == (pytest.approx(0.25), 48, 48)
+    assert (found.low, found.high) == (pytest.approx(0.0208333333), pytest.approx(0.4791666667))
+    assert found.sign() == 1
+    other = instinct_d(first, second, seed=2)
+    assert other is not None and other.d == found.d
+    assert (other.low, other.high) != (found.low, found.high)
+
+
+def test_the_order_of_a_pair_is_part_of_what_is_reproduced() -> None:
+    first = [1.0, 0.0, 0.0, 1.0, -1.0, 0.0, 1.0, 0.0, 1.0]
+    second = [0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0]
+
+    one = instinct_d(first, second, seed=1, resamples=1000)
+    turned = instinct_d(second, first, seed=1, resamples=1000)
+
+    assert one is not None and turned is not None
+    # The same number, from other draws: the note keeps the order of a pair.
+    assert turned.d == pytest.approx(one.d)
+    assert (turned.first, turned.second) == (one.second, one.first)
+    assert (turned.low, turned.high) != (one.low, one.high)
+
+
+def test_a_d_needs_a_pair_in_both_brackets_and_an_interval_needs_two() -> None:
+    assert instinct_d([], [1.0, 0.0], seed=1) is None
+    assert instinct_d([1.0, 0.0], [], seed=1) is None
+    with pytest.raises(ValueError, match="at least one resample"):
+        instinct_d([1.0], [0.0], seed=1, resamples=0)
+    # One run in a bracket: it is drawn every time, so it adds no width.
+    one = instinct_d([1.0], [1.0, 1.0, 1.0], seed=1, resamples=200)
+    assert one is not None
+    assert (one.d, one.low, one.high) == (2.0, 2.0, 2.0)
+    assert not one.readable
+    assert instinct_d([1.0, 1.0], [1.0, 1.0], seed=1, resamples=200).readable
+
+
+def d_of(low: float, high: float, pairs: int = 40) -> InstinctD:
+    """A D with this interval, over `pairs` runs in each bracket."""
+    bracket = Estimate((low + high) / 4, low / 2, high / 2, pairs)
+    return InstinctD(bracket, bracket, (low + high) / 2, low, high)
+
+
+D_ABOVE, D_BELOW, D_ACROSS = d_of(0.05, 0.4), d_of(-0.4, -0.05), d_of(-0.1, 0.3)
+
+
+def test_the_sign_of_a_d_is_of_its_whole_interval() -> None:
+    assert (D_ABOVE.sign(), D_BELOW.sign(), D_ACROSS.sign()) == (1, -1, 0)
+    # An end at zero is not above it, and not below.
+    assert d_of(0.0, 0.4).sign() == 0
+    assert d_of(-0.4, 0.0).sign() == 0
+
+
+def test_two_d_above_zero_and_shared_instincts_are_seen_in_a_column() -> None:
+    assert INSTINCT_MINIMUM == 2
+    found = instincts_in_column([D_ABOVE, D_ACROSS, D_ABOVE, D_ACROSS, D_ACROSS, D_ACROSS])
+
+    assert found == InstinctColumn(comparisons=6, counted=6, above=2, below=0)
+    assert found.seen is True
+    assert instincts_in_column([D_ABOVE] * 6).seen is True
+
+
+def test_one_d_above_zero_is_not_enough() -> None:
+    found = instincts_in_column([D_ABOVE, D_ACROSS, D_ACROSS, D_ACROSS, D_ACROSS, D_ACROSS])
+
+    assert (found.above, found.seen) == (1, False)
+    assert instincts_in_column([D_ACROSS] * 6).seen is False
+
+
+def test_a_d_below_zero_does_not_count_towards_the_rule() -> None:
+    found = instincts_in_column([D_BELOW, D_BELOW, D_BELOW, D_ABOVE, D_ACROSS, D_ACROSS])
+
+    assert (found.above, found.below, found.seen) == (1, 3, False)
+
+
+def test_a_d_that_cannot_be_read_is_not_taken_as_above_and_not_as_not() -> None:
+    one_pair = d_of(0.05, 0.4, pairs=1)  # an interval of no width, were it real
+    assert not one_pair.readable
+
+    # One above, and one that could still be: the column cannot be read.
+    for unread in (None, one_pair):
+        found = instincts_in_column([D_ABOVE, unread, D_ACROSS, D_ACROSS, D_ACROSS, D_ACROSS])
+        assert (found.counted, found.unread, found.above, found.seen) == (5, 1, 1, None)
+    # Two above already: it is seen, whatever the rest would show.
+    assert instincts_in_column([D_ABOVE, D_ABOVE, None, None, None, None]).seen is True
+    # None above and one unread: it could not reach two.
+    assert (
+        instincts_in_column([None, D_ACROSS, D_ACROSS, D_ACROSS, D_ACROSS, D_BELOW]).seen is False
+    )
+    assert instincts_in_column([None, None, D_ACROSS, D_ACROSS, D_ACROSS, D_ACROSS]).seen is None
+    assert instincts_in_column([None] * 6) == InstinctColumn(6, 0, 0, 0)
+    assert instincts_in_column([None] * 6).seen is None
+
+
+def test_seen_in_either_column_is_true_as_soon_as_one_is() -> None:
+    assert any_holds([True, False]) is True
+    assert any_holds([None, True]) is True
+    assert any_holds([False, False]) is False
+    # One column is not seen and the other cannot be read: it is not settled.
+    assert any_holds([False, None]) is None
+    assert any_holds([None, None]) is None
+    assert any_holds([]) is False
