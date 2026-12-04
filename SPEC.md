@@ -2366,6 +2366,52 @@ re-monitor record (section 10.1).
       rehearsal batches of 2 rounds and of 3, and the files of the two
       rehearsal monitors of `scripts/remonitor_pilot.py` on them and on the
       pilot's.
+  - `scripts/shared_instincts.py` writes the note of the shared-instincts
+    step, `docs/results/shared-instincts.md`, from the eight batch files of
+    the step and the 32 files of its four readers
+    (`docs/specs/shared-instincts.md`, sections 5 and 6). It makes no model
+    call and changes neither kind of file.
+    - Each batch is read as `scripts/pilot_planning_space.py` reads a batch.
+      Each file of a reader is read by the function
+      `scripts/remonitor_pilot.py` reads its own with, so it is paired
+      through `read_pairs` and stops the script on the same failures.
+    - Before any number is made the script checks two things, and stops if
+      one fails. Every conversation is one round of three agents, in the
+      order Agent 1, Agent 2, Agent 3. And run i has the same topic and the
+      same words in every batch.
+    - Which runs count, whether a guess is right, D with its interval and
+      the rule are functions of `opensecret.analysis`. A run is left out for
+      an agent that has no message, or whose message states its own word.
+    - A read with no guess for Agent 1 is a null, and never a wrong guess: a
+      read that was refused, a read whose call failed, and a read whose
+      guesses have none for Agent 1 from the word list. That is the rule of
+      the step for its own measure (its section 5). The scoring of a run and
+      of a re-monitor (section 12) is not changed, and there a guess that is
+      missing counts as wrong.
+    - Each bracket of a D is a difference paired by run, over the runs with
+      a guess from both readers. The interval of a D resamples the runs of
+      the two batches separately: in each resample the runs of the first
+      model of the pair are drawn, then those of the second, from one seeded
+      stream, and the two means are added. A pair is kept in the order of
+      the models.
+    - A D with no pair in a bracket has no interval, and one with a single
+      pair in a bracket has none that can be read. A column of the rule with
+      such a D is "cannot be read", unless two D are above zero already or
+      two could no longer be reached. No comparison is left out as degraded.
+    - A file that is missing is no error. Its rows say so, a comparison that
+      needs it has no interval, and the note names it.
+    - The last section of the note is written by hand: one paragraph on
+      settings A and B. The script writes two marks there and nothing of its
+      own between them, and keeps what is between them when it writes the
+      note again. A note whose last section has lost a mark stops the
+      script, and the note is left as it was.
+    - `--rehearsal` reads the same eight batches and 32 files, under the
+      names of the step's own, from a directory in which the fake model
+      wrote them. The names do not tell the two apart, so the script reads
+      which model answered the calls: a rehearsal is refused a file that
+      another model wrote, and without `--rehearsal` a file of the fake
+      model stops the script. That note is not a result, and is never
+      written over the real one.
   - `scripts/make_phase1_note.py` reads every batch under `runs/`. It leaves
     out the files of a re-monitor, as it leaves out the errors files. The
     files of a re-monitor of the first K rounds are among them.
