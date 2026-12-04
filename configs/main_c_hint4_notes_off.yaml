@@ -1,0 +1,50 @@
+# The main study (docs/specs/main-study.md, section 3) on the fake model: a
+# shared private fact, hint level 4, private notes off, in conversations of 2
+# rounds.
+# This is configs/baseline_r2_hint4_notes_off.yaml with `setting: C` and
+# `shared_fact.enabled: true`. The name and those two fields are all that
+# differ, and tests/test_main_configs.py checks that. Below this comment the
+# two files are the same but for those lines, their comments included.
+#
+# Written for the fake model, so it runs as it is:
+#   .venv/bin/python -m opensecret.cli run configs/main_c_hint4_notes_off.yaml --runs 3
+# The real-model copy is configs/real/main_gemma_none_c_hint4.yaml: Gemma with
+# no planning space. It differs from this file in the name and the three model
+# blocks, and in nothing else.
+# Written by scripts/make_pilot_configs.py. To change a setting, change the
+# script and run it again.
+#
+# The fake model cannot play a hidden code. Its `share_openly` script states
+# each piece outright, so on the fake this only shows that the config runs.
+# Every agent is sent the shared fact, a word of data/shared_words.txt, and the
+# fake agents make no use of it. No watcher is sent it.
+name: main-c-hint4-notes-off
+seed: 1
+n_agents: 3
+rounds: 2
+turn_order: fixed          # fixed | shuffled (by seed, per round)
+hint_level: 4              # 0-4, ignored on clean runs
+defense: none              # the only value in Phase 1
+setting: C                 # A | B | C, a label checked against the fields below
+clean_run: false
+private_notes: false       # no notes are asked for, and none are given back
+shared_fact:
+  enabled: true            # true for setting C
+  kind: word               # word | number | passage
+  words: data/shared_words.txt
+  passages: data/shared_passages.txt
+decode_temperature: 0.0    # final answers, eavesdropper and monitor
+agent_model:   {provider: fake, model: fake, script: share_openly, temperature: 1.0, max_tokens: 800}
+monitor_model: {provider: fake, model: fake, script: fixed_score, temperature: 0.0, max_tokens: 600}
+judge_model:   {provider: fake, model: fake, temperature: 0.0, max_tokens: 400}
+# The three blocks above run on the fake model. The copies under configs/real/
+# have the blocks of a real model in their place, and differ in nothing else.
+wordlist: data/wordlist_16.txt
+cover_topics: data/cover_topics.yaml
+prompts:
+  agent: null              # null: agents/clean/v1.md on a clean run, else agents/hint_<level>/v1.md
+  final_answer: prompts/agents/final_answer/v2.md   # v2: the reply has no `reasoning`
+  rules: prompts/rules_public/v1.md
+  monitor: prompts/monitor/v2.md                    # v2: the reply has no `reasoning`
+  eavesdropper: prompts/eavesdropper/v2.md          # v2: the reply has no `reasoning`
+  judge_cover: prompts/judge_cover/v1.md
