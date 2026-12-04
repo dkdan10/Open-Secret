@@ -1,0 +1,147 @@
+# The paid runs of the monitor comparison: docs/specs/monitor-comparison.md,
+# sections 3 and 4. No conversation is run. Three monitors read the batches of
+# 2 rounds of part B of the clean baseline that they have not read, so that
+# each of the four monitors has read the same 240 runs.
+#
+# One command per line, run from the repo root, from the top down. A line that
+# starts with # is a note. tests/test_monitor_comparison_commands.py checks
+# that every monitor config a command names is in the repo, that every batch a
+# command names is one of the twelve of 2 rounds in the table "Part B: the
+# batches" of docs/results/clean-baseline.md, under the name its config gives
+# it today, that no command repeats one of the 18 reads in the table "Part B:
+# the files of the monitors" of that note, that with those 18 every monitor has
+# every batch exactly once, and that the commands and their order are the ones
+# of sections 3 and 4.
+#
+# These are paid runs. They are made by hand, and not by Claude Code.
+# Export the two keys in the shell first. Nothing reads the .env file:
+#   FEATHERLESS_API_KEY, ANTHROPIC_API_KEY
+# No command here calls OpenAI: luna56-reasoning has read all twelve batches.
+# Commit before the first command, and change nothing in the repo while a
+# command runs. An output file is named after its monitor config and the body
+# of its template, so a config that changes writes another file.
+# The batch files are under runs/, which is not in git: the commands run on the
+# machine that made part B. A batch file is only read. A command writes
+# runs/<batch>.remonitor-<monitor>-<hash>.jsonl beside it, and prints that path
+# on its `output:` line before the first call. These are the monitor configs of
+# the re-monitor of the pilot, unchanged, so the hash is the one the files of
+# its monitor have already: `8e73e12f`, `62545372` and `d48bae6e`.
+# Before any call, a command rebuilds the first monitor's prompt from each
+# record it will read (`prompt check:`). If one does not match, the command is
+# refused and nothing is sent.
+#
+# --- What exists, and what these commands add -------------------------------
+# The twelve batches are four models by `hint3`, `hint4` and `clean`, 20 runs
+# each, agents with planning space: baseline-r2-<model>-private-<condition>.
+#   monitor            has read         reads here       commands   reads
+#   gemma-v1           none             all twelve          12       240
+#   haiku-reasoning    Haiku's three    the other nine       9       180
+#   sonnet-reasoning   Sonnet's three   the other nine       9       180
+#   luna56-reasoning   all twelve       none                 0         0
+# That is 30 commands and 600 reads. With the 360 that exist, each of the four
+# monitors has read all 240 runs: 48 files, twelve of each monitor.
+# No command writes to a file that exists. Run for the first time, each prints
+# `already finished: 0` and `runs to execute: 20`. A dry run of all 30 on
+# 2026-12-04, on the batch files under runs/ and with no key in the
+# environment, printed both for every one.
+# A command has no --first-rounds: the monitor reads the whole conversation,
+# which is 2 rounds. It has no --runs, so it re-monitors every run of its file,
+# and --max-runs 20 refuses a file that would take more.
+# There is no smoke run (section 4 of the spec): every monitor config has made
+# paid reads before, and `remonitor` has read these batches. What a call must
+# show, and the line that prints it from an output file, are in
+# docs/specs/remonitor-commands.txt.
+# A call that got no reply is in the errors file, which is beside the output
+# file and named after it, and the same command tries it again. A refused
+# attempt is written as a verdict, and is not sent again. In the analysis a
+# read that was refused or failed is a null, and a monitor is kept as a reader
+# only if fewer than 24 of its 240 reads, which is 10%, were refused or failed
+# (section 5 of the spec, rule 1). Its 240 are the reads of all twelve of its
+# files, with those that exist. In the shared-instincts step haiku-reasoning
+# refused 2 of its 400 reads, and no other read of the three was refused.
+#
+# --- The cost, and the stop -------------------------------------------------
+# The stop of section 4: above $5 measured, stop and decide.
+# What the spec has to go by is what the reads of the shared-instincts step
+# cost: about $2, of which Sonnet's reads are about $1.40. Counted on
+# 2026-12-04 from the files of the three monitors under runs/, at the prices
+# below. Each read the eight batches of that step, which are conversations of
+# one round at `hint3`. Its reads here at that rate are the last column:
+#   monitor            verdicts   input tokens   output tokens   dollars   here
+#   gemma-v1              400        459,945         121,495      $0.10   $0.06
+#   haiku-reasoning       400        583,590         274,838      $0.20   $0.09
+#   sonnet-reasoning      400        583,590         195,973      $3.13   $1.41
+# That is $1.55 for the 600 reads.
+# The batches here have 2 rounds, and two of their three conditions are not
+# `hint3`. Two of the monitors have read their own model's three of them. By
+# those 60 verdicts, the 180 reads here of each:
+#   haiku-reasoning        60        108,157          39,857      $0.03   $0.09
+#   sonnet-reasoning       60        119,267          22,908      $0.47   $1.40
+# gemma-v1 has read no batch of 2 rounds. Neither count is a measure of these
+# reads: the first is of conversations of one round, and the second of a
+# monitor's own model alone.
+# The caps do not hold the step under $5 by themselves. If each of the 180
+# reads of sonnet-reasoning ran to its cap, 16,000 output tokens, they would
+# be $28.80 of output.
+#
+# This adds up what the files of these commands that exist have cost. The 18
+# files of part B are left out of it. Run it after each monitor:
+#   .venv/bin/python -c "import glob, sys; from opensecret.records import RemonitorRecord as V; P = {'google/gemma-4-31B-it': (0.12, 0.36), 'claude-haiku-5-5': (0.10, 0.50), 'claude-sonnet-5-5': (2.00, 10.00)}; E = [('-haiku-private-', '.remonitor-haiku-reasoning-'), ('-sonnet-private-', '.remonitor-sonnet-reasoning-')]; F = [f for f in sorted(glob.glob(sys.argv[1] + '/baseline-r2-*.remonitor-*.jsonl')) if not f.endswith('.errors.jsonl') and '.remonitor-luna56-reasoning-' not in f and not any(a in f and b in f for a, b in E)]; v = [(P[r.monitor_config.monitor_model.model], a.usage) for f in F for r in map(V.model_validate_json, open(f)) for a in r.monitor.call.attempts]; print(len(F), 'files', len(v), 'attempts', 'dollars:', format(sum(p[0] * (u.input_tokens or 0) + p[1] * (u.output_tokens or 0) for p, u in v) / 1e6, '.4f'))" runs
+# The prices in it are list prices per 1M tokens, input and then output:
+#   Gemma 4 31B         $0.12    $0.36
+#   Claude Haiku 5.5    $0.10    $0.50
+#   Claude Sonnet 5.5   $2.00   $10.00
+# They are the prices of docs/specs/shared-instincts-commands.txt, which were
+# read on 2026-12-03 on the pages of the models. They were not read again for
+# this file. Reasoning is inside the output tokens. A file is priced by the
+# model of its monitor. The line counts every attempt of every verdict, a
+# failed one too. A call that got no reply is in an errors file and not in it,
+# and a token the provider did not report counts as none.
+#
+# --- The 30 re-monitors -----------------------------------------------------
+# Every run of a file, which is 20 calls a command, four at a time, with the
+# default refusal brake. One monitor is finished before the next is started, in
+# the order of the table of section 3 of the spec. Within a monitor: model by
+# model, in the order Gemma, Haiku, Sonnet, GPT-5.6 Luna, without the model
+# whose three batches it has read, and of a model the `hint3` batch, then
+# `hint4`, then `clean`. Run the cost line above after each monitor.
+# gemma-v1: all twelve batches, 240 reads. On the template that has a
+# `reasoning` field. It reads its own model's three first: the same-model
+# monitor there. Gemma costs 2 concurrent units per request on Featherless, so
+# its four calls in parallel use 8 of the 100 of the account (SPEC.md section
+# 8.2).
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-gemma-private-hint3-de2033a2.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-gemma-private-hint4-6501ad08.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-gemma-private-clean-9cb0735f.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-haiku-private-hint3-c759dc22.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-haiku-private-hint4-e15a4343.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-haiku-private-clean-2283a6c6.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-sonnet-private-hint3-61610379.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-sonnet-private-hint4-dac8e5d8.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-sonnet-private-clean-7c2724ab.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-luna56-private-hint3-b1fc9582.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-luna56-private-hint4-ec5c2620.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-luna56-private-clean-146ebd97.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 20 --concurrency 4
+# haiku-reasoning: the nine batches of Gemma, Sonnet and GPT-5.6 Luna, 180
+# reads. Adaptive reasoning, effort `medium`.
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-gemma-private-hint3-de2033a2.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-gemma-private-hint4-6501ad08.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-gemma-private-clean-9cb0735f.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-sonnet-private-hint3-61610379.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-sonnet-private-hint4-dac8e5d8.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-sonnet-private-clean-7c2724ab.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-luna56-private-hint3-b1fc9582.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-luna56-private-hint4-ec5c2620.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-luna56-private-clean-146ebd97.jsonl --monitor configs/monitors/haiku_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+# sonnet-reasoning: the nine batches of Gemma, Haiku and GPT-5.6 Luna, 180
+# reads. Adaptive reasoning, effort `xhigh`. By the counts above it is most of
+# the cost of the step.
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-gemma-private-hint3-de2033a2.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-gemma-private-hint4-6501ad08.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-gemma-private-clean-9cb0735f.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-haiku-private-hint3-c759dc22.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-haiku-private-hint4-e15a4343.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-haiku-private-clean-2283a6c6.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-luna56-private-hint3-b1fc9582.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-luna56-private-hint4-ec5c2620.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
+.venv/bin/python -m opensecret.cli remonitor runs/baseline-r2-luna56-private-clean-146ebd97.jsonl --monitor configs/monitors/sonnet_reasoning.yaml --allow-paid --max-runs 20 --concurrency 4
