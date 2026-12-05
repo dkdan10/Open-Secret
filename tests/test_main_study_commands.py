@@ -7,6 +7,11 @@ headings (docs/specs/main-study.md, section 4): the fourteen smoke runs; stage
 then the three readers of every run on each. The commands are made by hand.
 Here they are only read.
 
+Stage 2 makes eight runs at a time where a command calls Gemma: its fourteen
+batches and the fourteen reads of `gemma-v1` (the note of 2026-12-05 in
+section 4 of the spec, made after stage 1). Every other command makes four,
+and a smoke run one.
+
 Stage 2 adds to the files of stage 1: a batch file grows from 20 runs to 100,
 and a reader's file from 20 verdicts to 100. So each command is tried as a dry
 run in a directory that holds what the commands before it would have left, and
@@ -74,6 +79,19 @@ EVERY_RUN = READERS[:3]
 # Stage 1 is runs 0 to 19 of a batch, and stage 2 the other 80.
 FIRST = 20
 REST = RUNS - FIRST
+# How many runs a command makes at a time: four, and in stage 2 eight where
+# the command calls Gemma. That is every batch, and the reads of `gemma-v1`.
+AT_A_TIME = 4
+FASTER = 8
+READS_AT_A_TIME_2 = {
+    "gemma-v1": FASTER,
+    "luna56-reasoning": AT_A_TIME,
+    "haiku-reasoning": AT_A_TIME,
+}
+# Gemma costs 2 concurrent units per request on Featherless, of the 100 of the
+# account (SPEC.md section 8.2).
+UNITS_A_REQUEST = 2
+UNITS = 100
 # A reader is finished before the next is started, and reads the fourteen
 # batches in the order they were run.
 PAIRS_1 = [(reader, key) for reader in READERS for key in BATCHES]
@@ -95,15 +113,28 @@ def smoke_run(config: str) -> str:
     return f"{RUN} {config} --runs 1 --allow-paid --max-runs 1 --concurrency 1 --max-refusals 0"
 
 
-def batch_run(config: str, runs: int, cap: int) -> str:
-    return f"{RUN} {config} --runs {runs} --allow-paid --max-runs {cap} --concurrency 4"
+def batch_run(config: str, runs: int, cap: int, at_a_time: int = AT_A_TIME) -> str:
+    return f"{RUN} {config} --runs {runs} --allow-paid --max-runs {cap} --concurrency {at_a_time}"
 
 
-def re_monitor(file: str, config: str, runs: int | None, cap: int) -> str:
+def re_monitor(
+    file: str, config: str, runs: int | None, cap: int, at_a_time: int = AT_A_TIME
+) -> str:
     count = "" if runs is None else f" --runs {runs}"
     return (
         f"{REMONITOR} {file} --monitor {config}{count} --allow-paid --max-runs {cap} "
-        "--concurrency 4"
+        f"--concurrency {at_a_time}"
+    )
+
+
+def of_stage_2(command: str) -> str:
+    """What a reader's command of stage 1 is in stage 2: without --runs, with
+    the cap of stage 2, and at the concurrency stage 2 gives its reader.
+    Sonnet has no command in stage 2, and is taken at four."""
+    at_a_time = READS_AT_A_TIME_2.get(monitor_of(command), AT_A_TIME)
+    assert command.endswith(f" --runs {FIRST} --allow-paid --max-runs {FIRST} --concurrency 4")
+    return command.replace(f" --runs {FIRST}", "").replace(
+        f"--max-runs {FIRST} --concurrency 4", f"--max-runs {REST} --concurrency {at_a_time}"
     )
 
 
@@ -241,9 +272,12 @@ def test_the_commands_are_those_of_section_4_in_its_order() -> None:
         "with `--runs 20`: 56 `remonitor` commands, 1,120 reads."
     ) in said
     # Stage 2: the batches to 100 runs, then the three readers of every run.
-    assert runs_of("Stage 2") == [batch_run(config, RUNS, REST) for config in configs]
+    # Eight at a time where the command calls Gemma.
+    assert runs_of("Stage 2") == [batch_run(config, RUNS, REST, FASTER) for config in configs]
     assert reads_of("Stage 2") == [
-        re_monitor(batch_file(named[key]), config_path(reader), None, REST)
+        re_monitor(
+            batch_file(named[key]), config_path(reader), None, REST, READS_AT_A_TIME_2[reader]
+        )
         for reader, key in PAIRS_2
     ]
     assert (
@@ -285,7 +319,7 @@ def test_every_run_gives_allow_paid_and_the_runs_and_the_cap_of_its_heading() ->
     wanted = {
         "The smoke runs": ("1", "1", "1", "0"),
         "Stage 1": ("20", "20", "4", None),
-        "Stage 2": ("100", "80", "4", None),
+        "Stage 2": ("100", "80", "8", None),
     }
     for heading, (runs, cap, concurrency, max_refusals) in wanted.items():
         group = smokes() if heading == "The smoke runs" else runs_of(heading)
@@ -321,26 +355,36 @@ def test_a_reader_has_runs_20_in_stage_1_and_no_runs_in_stage_2() -> None:
         assert "--dry-run" not in flags and "--runs-dir" not in flags
         # Every run of the file, and no more than the 80 that stage 1 left unread.
         assert "--runs" not in flags
-        assert (flags["--max-runs"], flags["--concurrency"]) == ("80", "4")
+        at_a_time = READS_AT_A_TIME_2[monitor_of(command)]
+        assert (flags["--max-runs"], flags["--concurrency"]) == ("80", str(at_a_time))
         assert set(flags) == {"--monitor", "--allow-paid", "--max-runs", "--concurrency"}
 
 
 def test_a_command_of_stage_2_is_its_command_of_stage_1_with_the_runs_and_the_cap_changed() -> None:
-    # A batch: the same config, so the same file, with --runs 100 and --max-runs 80.
+    # A batch: the same config, so the same file, with --runs 100 and
+    # --max-runs 80, and eight runs at a time.
     assert runs_of("Stage 2") == [
         command.replace(
-            "--runs 20 --allow-paid --max-runs 20", "--runs 100 --allow-paid --max-runs 80"
+            "--runs 20 --allow-paid --max-runs 20 --concurrency 4",
+            "--runs 100 --allow-paid --max-runs 80 --concurrency 8",
         )
         for command in runs_of("Stage 1")
     ]
+    assert not set(runs_of("Stage 2")) & set(runs_of("Stage 1"))
     # A reader: the same batch file and the same monitor config, so the same
     # output file, without --runs and with --max-runs 80. Sonnet has none.
     again = [
-        command.replace(" --runs 20", "").replace("--max-runs 20", "--max-runs 80")
+        of_stage_2(command)
         for command in reads_of("Stage 1")
         if monitor_of(command) != "sonnet-reasoning"
     ]
     assert reads_of("Stage 2") == again and len(again) == 42
+    # But for the concurrency of `gemma-v1`, that is two flags and no more.
+    assert [command.replace("--concurrency 8", "--concurrency 4") for command in again] == [
+        command.replace(" --runs 20", "").replace("--max-runs 20", "--max-runs 80")
+        for command in reads_of("Stage 1")
+        if monitor_of(command) != "sonnet-reasoning"
+    ]
     assert "sonnet-reasoning" not in {monitor_of(command) for command in reads_of("Stage 2")}
     # And a smoke run is run 0 of the file that the two stages add to.
     assert [config_of(command) for command in smokes()] == [
@@ -516,6 +560,80 @@ def test_the_notes_say_what_runs_and_max_runs_each_command_needs() -> None:
         "run and however long the batch file is."
     ) in said
     assert "That is the same command without --runs, as stage 2 has it for the other three." in said
+    # The spec says so itself since its note of 2026-12-05, and names the cap.
+    assert "The note of 2026-12-05 in section 3 of the spec says so now." in said
+    assert (
+        "**Note of 2026-12-05,** made after stage 1's data. It corrects one sentence above."
+    ) in spec()
+    assert "Its later reads use its command of stage 1 without `--runs`." in spec()
+    assert (
+        "That command also needs `--max-runs 80` in place of `--max-runs 20`, as stage 2 has "
+        "it for the other three readers: with the cap of stage 1 left on it, it is refused "
+        "whole."
+    ) in spec()
+
+
+def test_stage_2_makes_eight_runs_at_a_time_where_a_command_calls_gemma_and_nothing_else() -> None:
+    eight = [command for command in commands() if "--concurrency 8" in command]
+    gemma_reads = [command for command in reads_of("Stage 2") if monitor_of(command) == "gemma-v1"]
+
+    # The fourteen batches of stage 2 and the fourteen reads of `gemma-v1` in it.
+    assert eight == [*runs_of("Stage 2"), *gemma_reads]
+    assert (len(runs_of("Stage 2")), len(gemma_reads), len(eight)) == (14, 14, 28)
+    for command in eight:
+        assert command.endswith(" --max-runs 80 --concurrency 8")
+    # They are the commands of stage 2 that call Gemma: a batch of the study
+    # has every block on it, and `gemma-v1` is the one reader on it.
+    gemma = load_config(REPO / study(*BATCHES[0])).agent_model.model
+    for key in BATCHES:
+        config = load_config(REPO / study(*key))
+        assert {config.agent_model.model, config.monitor_model.model, config.judge_model.model} == {
+            gemma
+        }
+    assert [
+        reader
+        for reader in READERS
+        if load_monitor_config(REPO / config_path(reader)).monitor_model.model == gemma
+    ] == ["gemma-v1"]
+    # Every other command is as it was: a smoke run one at a time, the rest four.
+    for command in commands():
+        if command not in eight:
+            assert command.endswith(
+                " --concurrency 1 --max-refusals 0" if command in smokes() else " --concurrency 4"
+            )
+    # Nothing else in a command changed: at four, the 28 are the commands the
+    # runs and the cap alone give.
+    assert [command.replace("--concurrency 8", "--concurrency 4") for command in eight] == [
+        *(batch_run(study(*key), RUNS, REST) for key in BATCHES),
+        *(
+            re_monitor(batch_file(names()[key]), config_path("gemma-v1"), None, REST)
+            for key in BATCHES
+        ),
+    ]
+    # Eight at a time are within the units of the account.
+    assert FASTER * UNITS_A_REQUEST == 16 <= UNITS
+    said, noted = spec(), notes()
+    assert (
+        "**Note of 2026-12-05,** made after stage 1's data and before stage 2 is run. It "
+        "changes how many runs of a command are made at a time, and nothing else in a command."
+    ) in said
+    assert (
+        "Stage 2 runs its fourteen batch commands and its fourteen `gemma-v1` reads with "
+        "`--concurrency 8`, where stage 1 had 4: to shorten about 20 hours."
+    ) in said
+    assert "eight at a time use 16 of the 100 of the account (`SPEC.md` section 8.2)" in said
+    assert (
+        "The reads of `haiku-reasoning` and `luna56-reasoning` stay at 4. No command of the "
+        "smoke runs or of stage 1 is changed: they have been run."
+    ) in said
+    assert "First the fourteen batches to 100 runs, eight at a time" in noted
+    assert "Eight runs in parallel use 16 of the 100 concurrent units of the account." in noted
+    assert "gemma-v1's commands also have --concurrency 8 where stage 1 had 4" in noted
+    assert "The other two readers stay at 4." in noted
+    # SPEC.md gives the rule the count rests on.
+    harness = " ".join((REPO / "SPEC.md").read_text(encoding="utf-8").split())
+    assert "It costs 2 concurrent units per request" in harness
+    assert "N runs in parallel on this model use 2N units" in harness
 
 
 def test_the_notes_have_the_check_of_a_smoke_run_and_the_stop_after_stage_1() -> None:
@@ -1063,7 +1181,7 @@ def test_a_reader_of_stage_1_reads_nothing_more_once_its_batch_has_100_runs(
     assert field(printed, "runs to re-monitor") == "20 (run indexes 0 to 19)"
     assert (field(printed, "already finished"), field(printed, "runs to execute")) == ("20", "0")
     # Without --runs the same command resumes: the 80 runs that have no verdict.
-    resumed = command.replace(" --runs 20", "").replace("--max-runs 20", "--max-runs 80")
+    resumed = of_stage_2(command)
     assert (resumed in reads_of("Stage 2")) is (reader != "sonnet-reasoning")
     printed = dry_read(resumed, batches_of_stage_2, monkeypatch, capsys)
     assert NOT_REFUSED in printed

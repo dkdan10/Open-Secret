@@ -89,6 +89,16 @@ conversations serve settings A and B.
 - The run's own monitor is Gemma on the template without a `reasoning` field.
   It is the side condition of a monitor without planning space.
 
+**Note of 2026-12-05,** made after stage 1's data. It corrects one sentence
+above. It changes no read that was made, and no read of stage 2.
+
+- "With the same command, which resumes" is not exact. Sonnet's command of
+  stage 1 has `--runs 20`, so it reads runs 0 to 19 however often it is run.
+  Its later reads use its command of stage 1 without `--runs`.
+- That command also needs `--max-runs 80` in place of `--max-runs 20`, as
+  stage 2 has it for the other three readers: with the cap of stage 1 left on
+  it, it is refused whole.
+
 **Two stages.** Stage 1 is runs 0 to 19 of every batch, read by all four
 monitors. Stage 2 is runs 20 to 99, read by the three monitors that read every
 run. Between them is a stop (section 4).
@@ -109,6 +119,21 @@ three headings, with the test the other command files have.
 3. **Stage 2:** the fourteen batches to `--runs 100`, then `gemma-v1`,
    `haiku-reasoning` and `luna56-reasoning` on each: 42 `remonitor` commands,
    3,360 more reads.
+
+**Note of 2026-12-05,** made after stage 1's data and before stage 2 is run.
+It changes how many runs of a command are made at a time, and nothing else in
+a command.
+
+- Stage 2 runs its fourteen batch commands and its fourteen `gemma-v1` reads
+  with `--concurrency 8`, where stage 1 had 4: to shorten about 20 hours.
+- Those are the 28 commands of stage 2 that call Gemma. Gemma costs 2
+  concurrent units per request on Featherless, so eight at a time use 16 of
+  the 100 of the account (`SPEC.md` section 8.2).
+- The reads of `haiku-reasoning` and `luna56-reasoning` stay at 4. No command
+  of the smoke runs or of stage 1 is changed: they have been run.
+- The number of runs at a time is not in a config, so no batch and no file of
+  a reader changes its name, and stage 2 adds to the files of stage 1 as
+  before.
 
 **The stop after stage 1.** Stage 2 is not run until each of these has been
 looked at. They are fixed here, before any paid call.

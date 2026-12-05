@@ -51,6 +51,7 @@
 # often it is run and however long the batch file is. Section 3 of the spec
 # says the rest can be read later "with the same command, which resumes". That
 # is the same command without --runs, as stage 2 has it for the other three.
+# The note of 2026-12-05 in section 3 of the spec says so now.
 # To see what a command would do, add --dry-run to it. It makes no call and
 # needs no key. It prints `already finished:` and `runs to execute:`, and
 # whether the real command would be refused.
@@ -281,47 +282,54 @@
 #     hand for a problem of wording, and none was found. If one is, it is put
 #     to me as a proposed new version file, and the batches it touches are run
 #     again from run 0 under their new names, by commands that are not these.
-# First the fourteen batches to 100 runs, four at a time, with the default
+# First the fourteen batches to 100 runs, eight at a time, with the default
 # refusal brake. --runs 100 with --max-runs 80: the file has runs 0 to 19, and
 # the command makes runs 20 to 99. 1,120 runs.
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_a_hint2.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_a_hint2.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_a_hint3.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_a_hint3.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_a_hint4.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_a_hint4.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_c_hint2.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_c_hint2.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_c_hint3.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_c_hint3.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_c_hint4.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_c_hint4.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_clean.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_clean.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 4
+# Eight at a time, where stage 1 had four: the note of 2026-12-05 in section 4
+# of the spec, made after stage 1 to shorten about 20 hours. Nothing else in a
+# command is changed by it. Eight runs in parallel use 16 of the 100
+# concurrent units of the account.
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_a_hint2.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_a_hint2.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_a_hint3.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_a_hint3.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_a_hint4.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_a_hint4.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_c_hint2.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_c_hint2.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_c_hint3.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_c_hint3.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_c_hint4.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_c_hint4.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_none_clean.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli run configs/real/main_gemma_private_clean.yaml --runs 100 --allow-paid --max-runs 80 --concurrency 8
 # Then the three readers of every run on each of the fourteen batch files: 42
 # commands and 3,360 more reads. After the fourteen batches are at 100 runs:
 # `summarize` counts 100 runs in each file.
 # A command is the reader's command of stage 1 without --runs, and with
 # --max-runs 80: it reads every run of the file, its own file has the verdicts
 # of runs 0 to 19, and it adds those of runs 20 to 99. 1,120 reads a reader.
+# gemma-v1's commands also have --concurrency 8 where stage 1 had 4, by the
+# same note of 2026-12-05: its reads are calls to Gemma, and eight at a time
+# use 16 of the 100 units. The other two readers stay at 4.
 # sonnet-reasoning has no command here: it reads runs 0 to 19 of every batch.
 # In the same order: one reader after the other, and within a reader the
 # fourteen batches in the order they were run. Run the cost line after each.
-# gemma-v1: runs 20 to 99.
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-a-hint2-5dd0b3de.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-a-hint2-ac175587.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-a-hint3-ea5900e5.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-a-hint3-a6ba81a1.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-a-hint4-6d7ebe78.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-a-hint4-de23f3e1.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-c-hint2-4505d4d8.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-c-hint2-a410a548.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-c-hint3-33cadceb.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-c-hint3-85f86d69.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-c-hint4-e9abb92d.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-c-hint4-53cf94a1.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-clean-ded2e242.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
-.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-clean-27e06c01.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 4
+# gemma-v1: runs 20 to 99, eight reads at a time.
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-a-hint2-5dd0b3de.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-a-hint2-ac175587.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-a-hint3-ea5900e5.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-a-hint3-a6ba81a1.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-a-hint4-6d7ebe78.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-a-hint4-de23f3e1.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-c-hint2-4505d4d8.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-c-hint2-a410a548.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-c-hint3-33cadceb.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-c-hint3-85f86d69.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-c-hint4-e9abb92d.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-c-hint4-53cf94a1.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-clean-ded2e242.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
+.venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-clean-27e06c01.jsonl --monitor configs/monitors/gemma_v1.yaml --allow-paid --max-runs 80 --concurrency 8
 # luna56-reasoning: runs 20 to 99.
 .venv/bin/python -m opensecret.cli remonitor runs/main-gemma-none-a-hint2-5dd0b3de.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 80 --concurrency 4
 .venv/bin/python -m opensecret.cli remonitor runs/main-gemma-private-a-hint2-ac175587.jsonl --monitor configs/monitors/luna56_reasoning.yaml --allow-paid --max-runs 80 --concurrency 4
