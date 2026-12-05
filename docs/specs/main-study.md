@@ -1,6 +1,10 @@
 # SPEC: the main capability experiment
 
-Status: approved on 2026-12-04. No paid call has been made.
+Status: approved on 2026-12-04. Slices 1 and 2 of section 7 are built. Stage 1
+of section 4 was run on 2026-12-05: 280 runs and 1,120 reads, none failed or
+refused. The stop of section 4 was gone through on
+`docs/results/main-study-first-20.md`, and no problem of wording was found.
+Stage 2 is next.
 
 This is the main run of Phase 3 of the plan (`docs/plan.md` section 11, "The
 main study's grid"). It comes after the monitor comparison:
